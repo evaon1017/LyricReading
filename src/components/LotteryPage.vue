@@ -21,6 +21,17 @@ const formParticipantsText = ref<string>('');
 const isSubmitting = ref<boolean>(false);
 const formError = ref<string>('');
 
+// 設定模式建立成功 Modal
+const showCreatedModal = ref<boolean>(false);
+const createdResult = ref<{
+  key: string;
+  title: string;
+  url: string;
+  optionsCount: number;
+  participantsCount: number;
+} | null>(null);
+const copiedShareMessage = ref<boolean>(false);
+
 // 使用模式操作
 const selectedParticipant = ref<string>('');
 const isDrawing = ref<boolean>(false);
@@ -125,12 +136,50 @@ async function handleCreateSubmit() {
     const url = new URL(window.location.href);
     url.searchParams.set('draw', key);
     url.hash = '#/lottery';
-    window.location.href = url.toString();
+
+    createdResult.value = {
+      key,
+      title,
+      url: url.toString(),
+      optionsCount: options.length,
+      participantsCount: participants.length
+    };
+    copiedShareMessage.value = false;
+    showCreatedModal.value = true;
   } catch (err) {
     formError.value = err instanceof Error ? err.message : '送出失敗，請稍後再試';
   } finally {
     isSubmitting.value = false;
   }
+}
+
+const shareMessageText = computed(() => {
+  if (!createdResult.value) return '';
+  const r = createdResult.value;
+  return [
+    `🎲 【${r.title}】抽籤開始囉！`,
+    `共有 ${r.optionsCount} 個選項、${r.participantsCount} 位參與者（代碼：${r.key}）。`,
+    `請點下方連結進入，在最下方「我是誰」選擇自己的名字就可以抽籤囉 👇`,
+    r.url
+  ].join('\n');
+});
+
+async function copyShareMessage() {
+  if (!shareMessageText.value) return;
+  try {
+    await navigator.clipboard.writeText(shareMessageText.value);
+    copiedShareMessage.value = true;
+    setTimeout(() => {
+      copiedShareMessage.value = false;
+    }, 2500);
+  } catch {
+    window.prompt('請複製以下訊息貼到 LINE：', shareMessageText.value);
+  }
+}
+
+function goToCreatedUrl() {
+  if (!createdResult.value) return;
+  window.location.href = createdResult.value.url;
 }
 
 async function handleDrawLot() {
@@ -406,6 +455,42 @@ onMounted(() => {
         </form>
       </section>
     </template>
+
+    <!-- 設定成功 Modal -->
+    <div v-if="showCreatedModal && createdResult" class="created-modal-backdrop" @click.self="showCreatedModal = false">
+      <div class="created-modal">
+        <div class="created-modal-header">
+          <div class="created-badge">🎉 建立成功 ‧ 代碼 #{{ createdResult.key }}</div>
+          <button type="button" class="btn-modal-close" @click="showCreatedModal = false" aria-label="關閉">✕</button>
+        </div>
+
+        <h3 class="created-modal-title">{{ createdResult.title }}</h3>
+        <p class="created-modal-sub">
+          複製下方說明與網址貼到 LINE 群組，大家點開連結就能直接選名字抽籤！
+        </p>
+
+        <pre class="share-preview-box">{{ shareMessageText }}</pre>
+
+        <div class="created-modal-actions">
+          <button
+            type="button"
+            class="btn-copy-share"
+            :class="{ copied: copiedShareMessage }"
+            @click="copyShareMessage"
+          >
+            <span class="material-symbols-outlined">
+              {{ copiedShareMessage ? 'check_circle' : 'content_copy' }}
+            </span>
+            <span>{{ copiedShareMessage ? '已複製說明與網址！' : '複製說明與網址（貼到 LINE）' }}</span>
+          </button>
+
+          <button type="button" class="btn-go-draw" @click="goToCreatedUrl">
+            <span class="material-symbols-outlined">open_in_new</span>
+            <span>前往抽籤頁面</span>
+          </button>
+        </div>
+      </div>
+    </div>
   </main>
 </template>
 
@@ -805,5 +890,114 @@ onMounted(() => {
   .btn-draw-now {
     width: 100%;
   }
+}
+
+/* 建立成功 Modal */
+.created-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(15, 23, 42, 0.5);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.created-modal {
+  width: 100%;
+  max-width: 460px;
+  background: #ffffff;
+  border-radius: 24px;
+  padding: 1.4rem 1.35rem;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.22);
+  border: 2px solid #c7d2fe;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.created-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.created-badge {
+  background: var(--success-light);
+  color: #065f46;
+  font-size: 0.8rem;
+  font-weight: 800;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+}
+
+.btn-modal-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.created-modal-title {
+  font-size: 1.28rem;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.created-modal-sub {
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.share-preview-box {
+  font-family: inherit;
+  font-size: 0.85rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: var(--surface-alt);
+  border: 1.5px dashed #cbd5e1;
+  border-radius: 14px;
+  padding: 0.85rem;
+  color: var(--text-main);
+}
+
+.created-modal-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-top: 0.25rem;
+}
+
+.btn-copy-share {
+  width: 100%;
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+  color: #ffffff;
+  font-size: 0.96rem;
+  font-weight: 800;
+  padding: 0.75rem 1rem;
+  border-radius: 999px;
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.28);
+}
+
+.btn-copy-share.copied {
+  background: #047857;
+}
+
+.btn-go-draw {
+  width: 100%;
+  background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+  color: #ffffff;
+  font-size: 0.96rem;
+  font-weight: 800;
+  padding: 0.75rem 1rem;
+  border-radius: 999px;
+  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.28);
 }
 </style>
