@@ -14,19 +14,27 @@ import IconPickerModal from './components/IconPickerModal.vue';
 import BatchExportModal from './components/BatchExportModal.vue';
 import FetchSongModal from './components/FetchSongModal.vue';
 import ZhuyinPracticePage from './components/ZhuyinPracticePage.vue';
+import LotteryPage from './components/LotteryPage.vue';
 
 const SPEECH_SETTINGS_KEY = 'kid_speech_settings';
 
-type AppPage = 'lyrics' | 'zhuyin';
+type AppPage = 'lyrics' | 'zhuyin' | 'lottery';
 
 function parsePageFromHash(): AppPage {
   if (typeof window === 'undefined') return 'lyrics';
-  return window.location.hash.includes('zhuyin') ? 'zhuyin' : 'lyrics';
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('draw')) return 'lottery';
+  const hash = window.location.hash;
+  if (hash.includes('lottery')) return 'lottery';
+  if (hash.includes('zhuyin')) return 'zhuyin';
+  return 'lyrics';
 }
 
 const activePage = ref<AppPage>(parsePageFromHash());
+const showBrandMenu = ref<boolean>(false);
 
 function switchPage(page: AppPage) {
+  showBrandMenu.value = false;
   if (activePage.value === page) return;
   if (isPlaying.value) {
     stopSpeaking();
@@ -36,10 +44,12 @@ function switchPage(page: AppPage) {
   showActionMenu.value = false;
   activePage.value = page;
   if (typeof window !== 'undefined') {
-    const targetHash = page === 'zhuyin' ? '#/zhuyin' : '#/lyrics';
-    if (window.location.hash !== targetHash) {
-      window.location.hash = targetHash;
+    const url = new URL(window.location.href);
+    if (page !== 'lottery' && url.searchParams.has('draw')) {
+      url.searchParams.delete('draw');
     }
+    url.hash = page === 'zhuyin' ? '#/zhuyin' : page === 'lottery' ? '#/lottery' : '#/lyrics';
+    window.history.replaceState({}, '', url.toString());
   }
 }
 
@@ -226,6 +236,9 @@ function onWindowClick(e: MouseEvent) {
   }
   if (!target || !target.closest('.parent-dropdown')) {
     showParentMenu.value = false;
+  }
+  if (!target || !target.closest('.brand-menu-wrap')) {
+    showBrandMenu.value = false;
   }
 }
 
@@ -606,35 +619,76 @@ async function playAllSequentially() {
     <!-- 頂部歡樂導航列 -->
     <header class="app-header">
       <div class="header-left">
-        <div class="header-brand" @click="showSongDrawer = false">
-          <span class="brand-mascot">{{ activePage === 'zhuyin' ? 'ㄅ' : '🎵' }}</span>
-          <div class="brand-titles">
-            <h1 class="app-title">{{ activePage === 'zhuyin' ? '寶貝學注音' : '寶貝學唱歌' }}</h1>
-            <span class="app-tagline">{{ activePage === 'zhuyin' ? '結合韻拼讀 ‧ 快樂練習' : '歌詞朗讀 ‧ 快樂練唱' }}</span>
+        <div class="brand-menu-wrap">
+          <button
+            type="button"
+            class="header-brand header-brand-btn"
+            @click.stop="showBrandMenu = !showBrandMenu; showSongDrawer = false"
+            aria-haspopup="true"
+            :aria-expanded="showBrandMenu"
+            title="點擊切換功能頁面"
+          >
+            <span class="brand-mascot">
+              {{ activePage === 'zhuyin' ? 'ㄅ' : activePage === 'lottery' ? '🎲' : '🎵' }}
+            </span>
+            <div class="brand-titles">
+              <h1 class="app-title">
+                {{
+                  activePage === 'zhuyin'
+                    ? '寶貝學注音'
+                    : activePage === 'lottery'
+                      ? '抽籤小幫手'
+                      : '寶貝學唱歌'
+                }}
+              </h1>
+              <span class="app-tagline">
+                {{
+                  activePage === 'zhuyin'
+                    ? '結合韻拼讀 ‧ 快樂練習'
+                    : activePage === 'lottery'
+                      ? '公平隨機 ‧ 快速分組'
+                      : '歌詞朗讀 ‧ 快樂練唱'
+                }}
+              </span>
+            </div>
+            <span class="material-symbols-outlined brand-caret">
+              {{ showBrandMenu ? 'expand_less' : 'expand_more' }}
+            </span>
+          </button>
+
+          <!-- 點擊標題彈出的功能切換選單 -->
+          <div v-if="showBrandMenu" class="brand-popup-menu" @click.stop>
+            <div class="brand-popup-title">切換功能頁面</div>
+            <button
+              type="button"
+              class="brand-popup-btn"
+              :class="{ active: activePage === 'lyrics' }"
+              @click="switchPage('lyrics')"
+            >
+              <span class="popup-emoji">🎵</span>
+              <span>歌詞練習</span>
+            </button>
+            <button
+              type="button"
+              class="brand-popup-btn"
+              :class="{ active: activePage === 'zhuyin' }"
+              @click="switchPage('zhuyin')"
+            >
+              <span class="popup-emoji">ㄅ</span>
+              <span>結合韻練習</span>
+            </button>
+            <button
+              type="button"
+              class="brand-popup-btn"
+              :class="{ active: activePage === 'lottery' }"
+              @click="switchPage('lottery')"
+            >
+              <span class="popup-emoji">🎲</span>
+              <span>抽籤小幫手</span>
+            </button>
           </div>
         </div>
       </div>
-
-      <!-- 頁面切換超連結：歌詞練習 | 結合韻練習 -->
-      <nav class="header-nav" aria-label="練習模式切換">
-        <a
-          href="#/lyrics"
-          class="header-nav-link"
-          :class="{ active: activePage === 'lyrics' }"
-          @click.prevent="switchPage('lyrics')"
-        >
-          歌詞練習
-        </a>
-        <span class="header-nav-sep" aria-hidden="true">|</span>
-        <a
-          href="#/zhuyin"
-          class="header-nav-link"
-          :class="{ active: activePage === 'zhuyin' }"
-          @click.prevent="switchPage('zhuyin')"
-        >
-          結合韻練習
-        </a>
-      </nav>
 
       <!-- 右側家長管理與快捷動作 -->
       <div class="header-actions">
@@ -1183,7 +1237,10 @@ async function playAllSequentially() {
     </template>
 
     <!-- 結合韻練習獨立頁面 -->
-    <ZhuyinPracticePage v-else :speech-settings="speechSettings" />
+    <ZhuyinPracticePage v-else-if="activePage === 'zhuyin'" :speech-settings="speechSettings" />
+
+    <!-- 抽籤小幫手獨立頁面 -->
+    <LotteryPage v-else-if="activePage === 'lottery'" />
 
     <!-- 行動版：歌庫抽屜 Modal (Bottom Sheet / Full Drawer) -->
     <div v-if="showSongDrawer" class="drawer-overlay" @click.self="showSongDrawer = false">
@@ -1427,41 +1484,76 @@ async function playAllSequentially() {
   gap: 0.65rem;
 }
 
-.header-nav {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
+.brand-menu-wrap {
+  position: relative;
+}
+
+.header-brand-btn {
+  background: transparent;
+  padding: 0.25rem 0.55rem 0.25rem 0.25rem;
+  border-radius: 14px;
+  text-align: left;
+  transition: background-color 0.18s ease;
+}
+
+.header-brand-btn:hover {
   background: #f1f5f9;
-  padding: 0.3rem 0.75rem;
-  border-radius: 999px;
-  border: 1px solid #e2e8f0;
 }
 
-.header-nav-link {
-  text-decoration: none;
-  font-weight: 700;
-  font-size: 0.92rem;
+.brand-caret {
   color: #64748b;
-  padding: 0.22rem 0.55rem;
-  border-radius: 999px;
-  transition: all 0.18s ease;
-  white-space: nowrap;
+  font-size: 1.35rem;
 }
 
-.header-nav-link:hover {
-  color: var(--primary);
-}
-
-.header-nav-link.active {
+.brand-popup-menu {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  left: 0;
+  min-width: 210px;
   background: #ffffff;
-  color: var(--primary);
-  box-shadow: 0 2px 6px rgba(99, 102, 241, 0.15);
+  border: 1.5px solid #e2e8f0;
+  border-radius: 18px;
+  padding: 0.6rem;
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.14);
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
 }
 
-.header-nav-sep {
-  color: #cbd5e1;
-  font-weight: 600;
-  user-select: none;
+.brand-popup-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #94a3b8;
+  padding: 0.2rem 0.6rem 0.15rem;
+}
+
+.brand-popup-btn {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 0.65rem 0.85rem;
+  border-radius: 12px;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 0.96rem;
+  font-weight: 700;
+  gap: 0.6rem;
+}
+
+.brand-popup-btn:hover {
+  background: #eef2ff;
+  color: var(--primary);
+}
+
+.brand-popup-btn.active {
+  background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.25);
+}
+
+.popup-emoji {
+  font-size: 1.15rem;
+  line-height: 1;
 }
 
 /* 按鈕風格 */
@@ -2786,16 +2878,6 @@ async function playAllSequentially() {
   }
   .app-tagline {
     display: none;
-  }
-  .header-nav {
-    order: 3;
-    width: 100%;
-    justify-content: center;
-    padding: 0.22rem 0.5rem;
-  }
-  .header-nav-link {
-    font-size: 0.85rem;
-    padding: 0.2rem 0.65rem;
   }
   .parent-label {
     display: none;
