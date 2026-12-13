@@ -13,8 +13,45 @@ import { LyricSpeaker } from './utils/speechHelper';
 import IconPickerModal from './components/IconPickerModal.vue';
 import BatchExportModal from './components/BatchExportModal.vue';
 import FetchSongModal from './components/FetchSongModal.vue';
+import ZhuyinPracticePage from './components/ZhuyinPracticePage.vue';
 
 const SPEECH_SETTINGS_KEY = 'kid_speech_settings';
+
+type AppPage = 'lyrics' | 'zhuyin';
+
+function parsePageFromHash(): AppPage {
+  if (typeof window === 'undefined') return 'lyrics';
+  return window.location.hash.includes('zhuyin') ? 'zhuyin' : 'lyrics';
+}
+
+const activePage = ref<AppPage>(parsePageFromHash());
+
+function switchPage(page: AppPage) {
+  if (activePage.value === page) return;
+  if (isPlaying.value) {
+    stopSpeaking();
+  }
+  showSongDrawer.value = false;
+  showParentMenu.value = false;
+  showActionMenu.value = false;
+  activePage.value = page;
+  if (typeof window !== 'undefined') {
+    const targetHash = page === 'zhuyin' ? '#/zhuyin' : '#/lyrics';
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    }
+  }
+}
+
+function onHashChange() {
+  const nextPage = parsePageFromHash();
+  if (nextPage !== activePage.value) {
+    if (isPlaying.value) {
+      stopSpeaking();
+    }
+    activePage.value = nextPage;
+  }
+}
 
 // 段落可愛圖示列表，依序循環賦予段落童趣視覺標記
 const PARAGRAPH_EMOJIS = ['🌟', '🎈', '🐰', '🌈', '🚀', '🐱', '👑', '🍭', '🌸', '🧸', '🌞', '🎨'];
@@ -165,6 +202,7 @@ onMounted(() => {
   onWindowResize();
   window.addEventListener('resize', onWindowResize);
   window.addEventListener('click', onWindowClick);
+  window.addEventListener('hashchange', onHashChange);
 
   // 若網址帶有 ?code=XXXXXX 分享參數，自動開啟匯入確認畫面
   const params = new URLSearchParams(window.location.search);
@@ -178,6 +216,7 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('resize', onWindowResize);
   window.removeEventListener('click', onWindowClick);
+  window.removeEventListener('hashchange', onHashChange);
 });
 
 function onWindowClick(e: MouseEvent) {
@@ -568,18 +607,40 @@ async function playAllSequentially() {
     <header class="app-header">
       <div class="header-left">
         <div class="header-brand" @click="showSongDrawer = false">
-          <span class="brand-mascot">🎵</span>
+          <span class="brand-mascot">{{ activePage === 'zhuyin' ? 'ㄅ' : '🎵' }}</span>
           <div class="brand-titles">
-            <h1 class="app-title">寶貝學唱歌</h1>
-            <span class="app-tagline">歌詞朗讀 ‧ 快樂練唱</span>
+            <h1 class="app-title">{{ activePage === 'zhuyin' ? '寶貝學注音' : '寶貝學唱歌' }}</h1>
+            <span class="app-tagline">{{ activePage === 'zhuyin' ? '結合韻拼讀 ‧ 快樂練習' : '歌詞朗讀 ‧ 快樂練唱' }}</span>
           </div>
         </div>
       </div>
 
+      <!-- 頁面切換超連結：歌詞練習 | 結合韻練習 -->
+      <nav class="header-nav" aria-label="練習模式切換">
+        <a
+          href="#/lyrics"
+          class="header-nav-link"
+          :class="{ active: activePage === 'lyrics' }"
+          @click.prevent="switchPage('lyrics')"
+        >
+          歌詞練習
+        </a>
+        <span class="header-nav-sep" aria-hidden="true">|</span>
+        <a
+          href="#/zhuyin"
+          class="header-nav-link"
+          :class="{ active: activePage === 'zhuyin' }"
+          @click.prevent="switchPage('zhuyin')"
+        >
+          結合韻練習
+        </a>
+      </nav>
+
       <!-- 右側家長管理與快捷動作 -->
       <div class="header-actions">
-        <!-- 行動版：查看全部歌單按鈕 -->
+        <!-- 行動版：查看全部歌單按鈕（僅歌詞練習顯示） -->
         <button
+          v-if="activePage === 'lyrics'"
           class="btn btn-pill btn-song-drawer-trigger"
           @click="showSongDrawer = !showSongDrawer"
           title="開啟完整歌單"
@@ -729,7 +790,7 @@ async function playAllSequentially() {
     </div>
 
     <!-- 主要工作區 (PC 雙欄 / 手機單欄) -->
-    <div class="main-layout">
+    <div v-if="activePage === 'lyrics'" class="main-layout">
       <!-- 左側歌曲庫 (桌面版顯示，含拖曳與上下排序按鈕) -->
       <aside class="desktop-sidebar">
         <div class="sidebar-header">
@@ -1119,6 +1180,9 @@ async function playAllSequentially() {
       </div>
     </div>
 
+    <!-- 結合韻練習獨立頁面 -->
+    <ZhuyinPracticePage v-else :speech-settings="speechSettings" />
+
     <!-- 行動版：歌庫抽屜 Modal (Bottom Sheet / Full Drawer) -->
     <div v-if="showSongDrawer" class="drawer-overlay" @click.self="showSongDrawer = false">
       <div class="drawer-sheet">
@@ -1359,6 +1423,43 @@ async function playAllSequentially() {
   display: flex;
   align-items: center;
   gap: 0.65rem;
+}
+
+.header-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  background: #f1f5f9;
+  padding: 0.3rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+}
+
+.header-nav-link {
+  text-decoration: none;
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: #64748b;
+  padding: 0.22rem 0.55rem;
+  border-radius: 999px;
+  transition: all 0.18s ease;
+  white-space: nowrap;
+}
+
+.header-nav-link:hover {
+  color: var(--primary);
+}
+
+.header-nav-link.active {
+  background: #ffffff;
+  color: var(--primary);
+  box-shadow: 0 2px 6px rgba(99, 102, 241, 0.15);
+}
+
+.header-nav-sep {
+  color: #cbd5e1;
+  font-weight: 600;
+  user-select: none;
 }
 
 /* 按鈕風格 */
@@ -2671,16 +2772,28 @@ async function playAllSequentially() {
 /* 2. 手機螢幕 (<= 640px) */
 @media (max-width: 640px) {
   .app-header {
-    padding: 0.75rem 1rem;
+    padding: 0.55rem 0.75rem;
+    flex-wrap: wrap;
+    gap: 0.45rem;
   }
   .brand-mascot {
-    font-size: 1.8rem;
+    font-size: 1.55rem;
   }
   .app-title {
-    font-size: 1.15rem;
+    font-size: 1.05rem;
   }
   .app-tagline {
     display: none;
+  }
+  .header-nav {
+    order: 3;
+    width: 100%;
+    justify-content: center;
+    padding: 0.22rem 0.5rem;
+  }
+  .header-nav-link {
+    font-size: 0.85rem;
+    padding: 0.2rem 0.65rem;
   }
   .parent-label {
     display: none;
