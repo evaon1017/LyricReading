@@ -36,7 +36,7 @@ const CELEBRATION_MESSAGES = [
   '答對了！給你拍拍手！'
 ];
 
-const practiceMode = ref<PracticeMode>('combined');
+const practiceMode = ref<PracticeMode>('full');
 const categoryFilter = ref<CategoryFilter>('all');
 const autoSpeak = ref<boolean>(true);
 
@@ -273,24 +273,25 @@ onUnmounted(() => {
           <button
             type="button"
             class="mode-btn"
-            :class="{ active: practiceMode === 'combined' }"
-            @click="practiceMode = 'combined'"
-          >
-            只拼結合韻
-          </button>
-          <button
-            type="button"
-            class="mode-btn"
             :class="{ active: practiceMode === 'full' }"
             @click="practiceMode = 'full'"
           >
             完整拼音
           </button>
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: practiceMode === 'combined' }"
+            @click="practiceMode = 'combined'"
+          >
+            只拼結合韻
+          </button>
         </div>
 
-        <div class="score-badge" title="累計答對題數">
+        <div class="score-badge" :title="`題庫共 ${filteredQuestions.length} 題，累計答對 ${correctCount} 題`">
           <span class="score-star">⭐</span>
           <span>{{ correctCount }}</span>
+          <span class="score-total">/ {{ filteredQuestions.length }}題</span>
         </div>
       </div>
     </section>
@@ -785,7 +786,13 @@ onUnmounted(() => {
 }
 
 .keyboard-dock {
-  margin-top: auto;
+  margin-top: 0.15rem;
+}
+
+.score-total {
+  font-size: 0.76rem;
+  font-weight: 600;
+  opacity: 0.78;
 }
 
 /* === 3 秒答對慶祝 Modal === */
@@ -945,9 +952,8 @@ onUnmounted(() => {
 /* === 手機版 RWD：確保題目＋朗讀按鈕＋作答格＋注音鍵盤一頁掌握 === */
 @media (max-width: 640px) {
   .zhuyin-page {
-    padding: 0.45rem 0.45rem 0.5rem;
-    gap: 0.45rem;
-    min-height: calc(100dvh - 64px);
+    padding: 0.45rem 0.45rem 0.75rem;
+    gap: 0.5rem;
   }
 
   .zhuyin-toolbar {
