@@ -790,7 +790,8 @@ async function playAllSequentially() {
     </div>
 
     <!-- 主要工作區 (PC 雙欄 / 手機單欄) -->
-    <div v-if="activePage === 'lyrics'" class="main-layout">
+    <template v-if="activePage === 'lyrics'">
+      <div class="main-layout">
       <!-- 左側歌曲庫 (桌面版顯示，含拖曳與上下排序按鈕) -->
       <aside class="desktop-sidebar">
         <div class="sidebar-header">
@@ -1179,6 +1180,7 @@ async function playAllSequentially() {
         </div>
       </div>
     </div>
+    </template>
 
     <!-- 結合韻練習獨立頁面 -->
     <ZhuyinPracticePage v-else :speech-settings="speechSettings" />
