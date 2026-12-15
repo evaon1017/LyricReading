@@ -19,7 +19,7 @@ const props = defineProps<{
   speechSettings: SpeechSettings;
 }>();
 
-type PracticeMode = 'combined' | 'full';
+type PracticeMode = 'combined' | 'full' | 'full_with_tone';
 type CategoryFilter = 'all' | ZhuyinCategory;
 
 const CATEGORIES: { value: CategoryFilter; label: string }[] = [
@@ -54,6 +54,8 @@ const showSuccessModal = ref<boolean>(false);
 const successMessage = ref<string>(CELEBRATION_MESSAGES[0]);
 const countdownSeconds = ref<number>(3);
 const correctCount = ref<number>(0);
+const wrongCount = ref<number>(0);
+const skipCount = ref<number>(0);
 const imageLoadFailed = ref<boolean>(false);
 
 const speaker = new LyricSpeaker();
@@ -80,13 +82,22 @@ const currentQuestion = computed<ZhuyinQuestion>(() => {
   return questionQueue.value[queueIndex.value] || filteredQuestions.value[0] || ZHUYIN_QUESTIONS[0];
 });
 
+/** 當次頁面統計總分：答對 +1、答錯 -2、跳過 -1 */
+const totalScore = computed<number>(() => {
+  return correctCount.value * 1 - wrongCount.value * 2 - skipCount.value * 1;
+});
+
 /** 依目前模式決定需要依序按下的注音符號序列 */
 const expectedSequence = computed<string[]>(() => {
   const q = currentQuestion.value;
-  if (practiceMode.value === 'full' && q.initial) {
-    return [q.initial, q.combined[0], q.combined[1]];
+  if (practiceMode.value === 'combined') {
+    return [q.combined[0], q.combined[1]];
   }
-  return [q.combined[0], q.combined[1]];
+  const base = q.initial ? [q.initial, q.combined[0], q.combined[1]] : [q.combined[0], q.combined[1]];
+  if (practiceMode.value === 'full_with_tone' && q.tone) {
+    return [...base, q.tone];
+  }
+  return base;
 });
 
 /** 題目提示字拆解（把最後一個目標字凸顯出來） */
@@ -160,7 +171,13 @@ function goToNextQuestion() {
   resetQuestionState(true);
 }
 
+function skipQuestion() {
+  skipCount.value += 1;
+  goToNextQuestion();
+}
+
 function triggerWrongFeedback(symbol: string) {
+  wrongCount.value += 1;
   playErrorBuzz();
   wrongKey.value = symbol;
   slotWrongFlash.value = true;
@@ -273,26 +290,48 @@ onUnmounted(() => {
           <button
             type="button"
             class="mode-btn"
-            :class="{ active: practiceMode === 'full' }"
-            @click="practiceMode = 'full'"
+            :class="{ active: practiceMode === 'combined' }"
+            @click="practiceMode = 'combined'"
           >
-            完整拼音
+            只輸入結合韻
           </button>
           <button
             type="button"
             class="mode-btn"
-            :class="{ active: practiceMode === 'combined' }"
-            @click="practiceMode = 'combined'"
+            :class="{ active: practiceMode === 'full' }"
+            @click="practiceMode = 'full'"
           >
-            只拼結合韻
+            輸入完整注音
+          </button>
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: practiceMode === 'full_with_tone' }"
+            @click="practiceMode = 'full_with_tone'"
+          >
+            含第幾聲
           </button>
         </div>
+      </div>
+    </section>
 
-        <div class="score-badge" :title="`題庫共 ${filteredQuestions.length} 題，累計答對 ${correctCount} 題`">
-          <span class="score-star">⭐</span>
-          <span>{{ correctCount }}</span>
-          <span class="score-total">/ {{ filteredQuestions.length }}題</span>
-        </div>
+    <!-- 當次練習成績統計列（重整頁面歸零） -->
+    <section class="stats-bar" aria-label="當次練習統計">
+      <div class="stat-chip stat-score" title="答對 +1 分、答錯 -2 分、跳過 -1 分">
+        <span>🏆 總分</span>
+        <strong>{{ totalScore }} 分</strong>
+      </div>
+      <div class="stat-chip stat-correct" title="答對 1 題 +1 分">
+        <span>✅ 答對</span>
+        <strong>{{ correctCount }}</strong>
+      </div>
+      <div class="stat-chip stat-wrong" title="答錯 1 次 -2 分">
+        <span>❌ 答錯</span>
+        <strong>{{ wrongCount }}</strong>
+      </div>
+      <div class="stat-chip stat-skip" title="跳過 1 題 -1 分">
+        <span>⏭️ 跳過</span>
+        <strong>{{ skipCount }}</strong>
       </div>
     </section>
 
@@ -342,8 +381,8 @@ onUnmounted(() => {
             <button
               type="button"
               class="btn-skip"
-              title="換下一題"
-              @click="goToNextQuestion"
+              title="跳過此題（-1分）"
+              @click="skipQuestion"
             >
               <span class="material-symbols-outlined">skip_next</span>
               <span class="skip-text">換一題</span>
@@ -359,7 +398,7 @@ onUnmounted(() => {
         </span>
 
         <div class="slots-row">
-          <!-- 在「只拼結合韻」模式下，若該字有聲母，顯示為已給定的提示前綴 -->
+          <!-- 在「只輸入結合韻」模式下，若該字有聲母，顯示為已給定的提示前綴 -->
           <div
             v-if="practiceMode === 'combined' && currentQuestion.initial"
             class="zhuyin-slot slot-given"
@@ -384,9 +423,9 @@ onUnmounted(() => {
             <span v-else class="slot-placeholder">{{ idx + 1 }}</span>
           </div>
 
-          <!-- 若該字有二/三/四/輕聲，顯示聲調提示 -->
+          <!-- 非「含第幾聲」模式時，若該字有二/三/四/輕聲，顯示聲調提示 -->
           <div
-            v-if="currentQuestion.tone"
+            v-if="practiceMode !== 'full_with_tone' && currentQuestion.tone"
             class="zhuyin-slot slot-tone-given"
             title="聲調"
           >
@@ -551,6 +590,50 @@ onUnmounted(() => {
   font-weight: 800;
   font-size: 0.9rem;
   border: 1px solid #fcd34d;
+}
+
+.stats-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.stat-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.38rem 0.65rem;
+  border-radius: 14px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.9);
+  white-space: nowrap;
+}
+
+.stat-score {
+  background: #fef3c7;
+  color: #b45309;
+  border-color: #fcd34d;
+}
+
+.stat-correct {
+  background: #ecfdf5;
+  color: #065f46;
+  border-color: #a7f3d0;
+}
+
+.stat-wrong {
+  background: #fef2f2;
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+
+.stat-skip {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
 }
 
 /* 題目卡片 */
@@ -960,19 +1043,37 @@ onUnmounted(() => {
     gap: 0.35rem;
   }
 
+  .toolbar-right {
+    width: 100%;
+  }
+
+  .mode-switch {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
   .cat-pill {
-    padding: 0.25rem 0.58rem;
-    font-size: 0.76rem;
+    padding: 0.25rem 0.55rem;
+    font-size: 0.75rem;
   }
 
   .mode-btn {
-    padding: 0.22rem 0.52rem;
+    padding: 0.26rem 0.3rem;
     font-size: 0.74rem;
+    justify-content: center;
+    white-space: nowrap;
   }
 
-  .score-badge {
-    padding: 0.22rem 0.55rem;
-    font-size: 0.8rem;
+  .stats-bar {
+    gap: 0.3rem;
+  }
+
+  .stat-chip {
+    padding: 0.28rem 0.25rem;
+    font-size: 0.72rem;
+    gap: 0.2rem;
+    border-radius: 10px;
   }
 
   .question-card {
