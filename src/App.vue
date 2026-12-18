@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import type { Song, SpeechSettings } from './types';
 import {
   loadSongs,
@@ -32,6 +32,22 @@ function parsePageFromHash(): AppPage {
 
 const activePage = ref<AppPage>(parsePageFromHash());
 const showBrandMenu = ref<boolean>(false);
+
+const PAGE_TITLES: Record<AppPage, string> = {
+  lyrics: '寶貝學唱歌 ‧ 歌詞朗讀助手',
+  zhuyin: '寶貝學注音 ‧ 結合韻練習',
+  lottery: '抽籤小幫手 ‧ 公平隨機分組'
+};
+
+watch(
+  activePage,
+  (page) => {
+    if (typeof document !== 'undefined') {
+      document.title = PAGE_TITLES[page];
+    }
+  },
+  { immediate: true }
+);
 
 function switchPage(page: AppPage) {
   showBrandMenu.value = false;
