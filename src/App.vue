@@ -15,10 +15,11 @@ import BatchExportModal from './components/BatchExportModal.vue';
 import FetchSongModal from './components/FetchSongModal.vue';
 import ZhuyinPracticePage from './components/ZhuyinPracticePage.vue';
 import LotteryPage from './components/LotteryPage.vue';
+import HandwritingPracticePage from './components/HandwritingPracticePage.vue';
 
 const SPEECH_SETTINGS_KEY = 'kid_speech_settings';
 
-type AppPage = 'lyrics' | 'zhuyin' | 'lottery';
+type AppPage = 'lyrics' | 'zhuyin' | 'lottery' | 'handwriting';
 
 function parsePageFromHash(): AppPage {
   if (typeof window === 'undefined') return 'lyrics';
@@ -27,6 +28,7 @@ function parsePageFromHash(): AppPage {
   const hash = window.location.hash;
   if (hash.includes('lottery')) return 'lottery';
   if (hash.includes('zhuyin')) return 'zhuyin';
+  if (hash.includes('handwriting')) return 'handwriting';
   return 'lyrics';
 }
 
@@ -36,7 +38,8 @@ const showBrandMenu = ref<boolean>(false);
 const PAGE_TITLES: Record<AppPage, string> = {
   lyrics: '寶貝學唱歌 ‧ 歌詞朗讀助手',
   zhuyin: '寶貝學注音 ‧ 結合韻練習',
-  lottery: '抽籤小幫手 ‧ 公平隨機分組'
+  lottery: '抽籤小幫手 ‧ 公平隨機分組',
+  handwriting: '手寫練習 ‧ 寶貝練字小幫手'
 };
 
 watch(
@@ -64,7 +67,14 @@ function switchPage(page: AppPage) {
     if (page !== 'lottery' && url.searchParams.has('draw')) {
       url.searchParams.delete('draw');
     }
-    url.hash = page === 'zhuyin' ? '#/zhuyin' : page === 'lottery' ? '#/lottery' : '#/lyrics';
+    url.hash =
+      page === 'zhuyin'
+        ? '#/zhuyin'
+        : page === 'lottery'
+          ? '#/lottery'
+          : page === 'handwriting'
+            ? '#/handwriting'
+            : '#/lyrics';
     window.history.replaceState({}, '', url.toString());
   }
 }
@@ -645,7 +655,15 @@ async function playAllSequentially() {
             title="點擊切換功能頁面"
           >
             <span class="brand-mascot">
-              {{ activePage === 'zhuyin' ? 'ㄅ' : activePage === 'lottery' ? '🎲' : '🎵' }}
+              {{
+                activePage === 'zhuyin'
+                  ? 'ㄅ'
+                  : activePage === 'lottery'
+                    ? '🎲'
+                    : activePage === 'handwriting'
+                      ? '✏️'
+                      : '🎵'
+              }}
             </span>
             <div class="brand-titles">
               <h1 class="app-title">
@@ -654,7 +672,9 @@ async function playAllSequentially() {
                     ? '寶貝學注音'
                     : activePage === 'lottery'
                       ? '抽籤小幫手'
-                      : '寶貝學唱歌'
+                      : activePage === 'handwriting'
+                        ? '手寫練習'
+                        : '寶貝學唱歌'
                 }}
               </h1>
               <span class="app-tagline">
@@ -663,7 +683,9 @@ async function playAllSequentially() {
                     ? '結合韻拼讀 ‧ 快樂練習'
                     : activePage === 'lottery'
                       ? '公平隨機 ‧ 快速分組'
-                      : '歌詞朗讀 ‧ 快樂練唱'
+                      : activePage === 'handwriting'
+                        ? '描紅練字 ‧ 智能評分'
+                        : '歌詞朗讀 ‧ 快樂練唱'
                 }}
               </span>
             </div>
@@ -701,6 +723,15 @@ async function playAllSequentially() {
             >
               <span class="popup-emoji">🎲</span>
               <span>抽籤小幫手</span>
+            </button>
+            <button
+              type="button"
+              class="brand-popup-btn"
+              :class="{ active: activePage === 'handwriting' }"
+              @click="switchPage('handwriting')"
+            >
+              <span class="popup-emoji">✏️</span>
+              <span>手寫練習</span>
             </button>
           </div>
         </div>
@@ -1257,6 +1288,9 @@ async function playAllSequentially() {
 
     <!-- 抽籤小幫手獨立頁面 -->
     <LotteryPage v-else-if="activePage === 'lottery'" />
+
+    <!-- 手寫練習獨立頁面 -->
+    <HandwritingPracticePage v-else-if="activePage === 'handwriting'" :speech-settings="speechSettings" />
 
     <!-- 行動版：歌庫抽屜 Modal (Bottom Sheet / Full Drawer) -->
     <div v-if="showSongDrawer" class="drawer-overlay" @click.self="showSongDrawer = false">
