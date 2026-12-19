@@ -33,8 +33,6 @@ const emit = defineEmits<{
   (e: 'close-settings'): void;
 }>();
 
-type GuideMode = 'strong' | 'light' | 'hidden';
-
 const SCOPES: { value: HandwritingCategory; symbol: string; label: string }[] = [
   { value: 'zhuyin', symbol: 'ㄅ', label: '注音' },
   { value: 'upper', symbol: 'A', label: '大寫' },
@@ -42,24 +40,11 @@ const SCOPES: { value: HandwritingCategory; symbol: string; label: string }[] = 
   { value: 'digit', symbol: '9', label: '數字' }
 ];
 
-const GUIDE_MODES: { value: GuideMode; label: string }[] = [
-  { value: 'strong', label: '描紅' },
-  { value: 'light', label: '淡底' },
-  { value: 'hidden', label: '無底' }
-];
-
-const PEN_COLORS = [
-  { name: '深藍筆', value: '#1e293b' },
-  { name: '靛藍筆', value: '#4338ca' },
-  { name: '粉紅筆', value: '#db2777' },
-  { name: '翠綠筆', value: '#059669' }
-];
-
 const scoringConfig = ref<HandwritingScoringConfig>(loadHandwritingScoringConfig());
 const showSavedBadge = ref<boolean>(false);
 
-function applyPreset(config: HandwritingScoringConfig) {
-  scoringConfig.value = { ...config };
+function applyPreset(config: Partial<HandwritingScoringConfig>) {
+  scoringConfig.value = { ...scoringConfig.value, ...config };
   saveHandwritingScoringConfig(scoringConfig.value);
   flashSavedBadge();
 }
@@ -83,8 +68,6 @@ function flashSavedBadge() {
 }
 
 const selectedScopes = ref<HandwritingCategory[]>(['upper', 'lower', 'digit']);
-const guideMode = ref<GuideMode>('strong');
-const penColor = ref<string>(PEN_COLORS[0].value);
 
 const charQueue = ref<string[]>([]);
 const queueIndex = ref<number>(0);
@@ -102,9 +85,10 @@ const isSpeaking = ref<boolean>(false);
 const isShaking = ref<boolean>(false);
 const retryScore = ref<number | null>(null);
 
-// 3 秒答對慶祝 Modal
+// 3 秒答對慶祝 Modal（當次頁面累積總分，不落地儲存，重整歸零）
 const showSuccessModal = ref<boolean>(false);
 const lastSuccessScore = ref<number>(10);
+const sessionTotalScore = ref<number>(0);
 const countdownSeconds = ref<number>(3);
 
 const speaker = new LyricSpeaker();
@@ -180,9 +164,9 @@ function getStrokeWidthRatio(): number {
 }
 
 function getGuideColor(): string | null {
-  if (guideMode.value === 'hidden') return null;
-  if (guideMode.value === 'light') return 'rgba(148, 163, 184, 0.22)';
-  return 'rgba(99, 102, 241, 0.28)';
+  const op = scoringConfig.value.guideOpacity;
+  if (op <= 0) return null;
+  return `rgba(99, 102, 241, ${op})`;
 }
 
 function syncCanvasSize() {
@@ -239,8 +223,8 @@ function drawStrokePath(ctx: CanvasRenderingContext2D, stroke: Stroke, size: num
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = penColor.value;
-  ctx.fillStyle = penColor.value;
+  ctx.strokeStyle = scoringConfig.value.penColor;
+  ctx.fillStyle = scoringConfig.value.penColor;
   ctx.lineWidth = lineWidth;
 
   if (stroke.length === 1) {
@@ -365,6 +349,7 @@ function undoLastStroke() {
 function triggerSuccessModal(score: number) {
   playSuccessChime();
   lastSuccessScore.value = score;
+  sessionTotalScore.value += score;
   countdownSeconds.value = 3;
   showSuccessModal.value = true;
 
@@ -451,9 +436,12 @@ watch(selectedScopes, () => {
   rebuildQueue();
 });
 
-watch([guideMode, penColor], () => {
-  redrawCanvas();
-});
+watch(
+  () => [scoringConfig.value.guideOpacity, scoringConfig.value.penColor],
+  () => {
+    redrawCanvas();
+  }
+);
 
 onMounted(async () => {
   rebuildQueue();
@@ -587,6 +575,51 @@ onUnmounted(() => {
           <small>手寫面積超過標準字的此倍率即扣分，防止亂塗拿分。</small>
         </div>
 
+        <div class="setting-item">
+          <div class="setting-label-row">
+            <label>底圖透明度</label>
+            <span class="setting-val">
+              {{
+                scoringConfig.guideOpacity <= 0
+                  ? '隱藏 (0%)'
+                  : `${Math.round(scoringConfig.guideOpacity * 100)}%`
+              }}
+            </span>
+          </div>
+          <input
+            v-model.number="scoringConfig.guideOpacity"
+            type="range"
+            min="0"
+            max="0.8"
+            step="0.02"
+            class="setting-slider"
+          />
+          <small>往左調到 0% 為完全隱藏底圖（默寫模式），往右越深越清楚。</small>
+        </div>
+
+        <div class="setting-item">
+          <div class="setting-label-row">
+            <label for="hw-pen-color">畫筆顏色（調色盤）</label>
+            <span class="setting-val color-hex-val">
+              <span
+                class="color-preview-dot"
+                :style="{ backgroundColor: scoringConfig.penColor }"
+              ></span>
+              {{ scoringConfig.penColor.toUpperCase() }}
+            </span>
+          </div>
+          <div class="color-picker-row">
+            <input
+              id="hw-pen-color"
+              v-model="scoringConfig.penColor"
+              type="color"
+              class="color-picker-input"
+              aria-label="選擇畫筆顏色"
+            />
+            <span class="color-picker-hint">點擊色塊自由挑選畫筆顏色</span>
+          </div>
+        </div>
+
         <div class="setting-item setting-item-wide">
           <div class="setting-label-row">
             <label>完整度 / 準確度配重</label>
@@ -607,7 +640,7 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- 頂部控制列：多選隨機範圍 (ㄅ / A / a / 9) & 底圖深淺 -->
+    <!-- 頂部控制列：多選隨機範圍 (ㄅ / A / a / 9) -->
     <section class="hw-toolbar">
       <div class="scope-pills" role="group" aria-label="練習範圍（可複選）">
         <button
@@ -621,19 +654,6 @@ onUnmounted(() => {
         >
           <span class="scope-symbol">{{ sc.symbol }}</span>
           <span class="scope-check" v-if="selectedScopes.includes(sc.value)">✓</span>
-        </button>
-      </div>
-
-      <div class="guide-switch" role="group" aria-label="底圖顯示模式">
-        <button
-          v-for="gm in GUIDE_MODES"
-          :key="gm.value"
-          type="button"
-          class="guide-btn"
-          :class="{ active: guideMode === gm.value }"
-          @click="guideMode = gm.value"
-        >
-          {{ gm.label }}
         </button>
       </div>
     </section>
@@ -688,22 +708,8 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 筆色與操作按鈕列 -->
+      <!-- 操作按鈕列 -->
       <div class="canvas-controls">
-        <div class="pen-palette" aria-label="畫筆顏色">
-          <button
-            v-for="color in PEN_COLORS"
-            :key="color.value"
-            type="button"
-            class="color-dot"
-            :class="{ active: penColor === color.value }"
-            :style="{ backgroundColor: color.value }"
-            :title="color.name"
-            :aria-label="color.name"
-            @click="penColor = color.value"
-          ></button>
-        </div>
-
         <div class="action-btns">
           <button
             type="button"
@@ -738,7 +744,7 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- 3 秒答對慶祝 Popup Modal（無冗長文字，純分數＋星星動畫＋倒數換題） -->
+    <!-- 3 秒答對慶祝 Popup Modal（答對時才顯示本次分數與累積總分） -->
     <Transition name="pop">
       <div v-if="showSuccessModal" class="celebration-backdrop" @click="goToNextRandomChar">
         <div class="celebration-modal" @click.stop>
@@ -764,6 +770,10 @@ onUnmounted(() => {
             <span v-for="n in 5" :key="n" class="star-item">
               {{ n <= starCount ? '⭐' : '☆' }}
             </span>
+          </div>
+
+          <div class="session-total-pill">
+            🏆 總分：{{ sessionTotalScore }} 分
           </div>
 
           <div class="celebration-countdown">
@@ -1453,6 +1463,59 @@ onUnmounted(() => {
   font-size: 0.74rem;
   color: var(--text-muted);
   line-height: 1.35;
+}
+
+.color-hex-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.color-preview-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(15, 23, 42, 0.2);
+}
+
+.color-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.color-picker-input {
+  width: 48px;
+  height: 34px;
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  background: #ffffff;
+  padding: 2px;
+  cursor: pointer;
+}
+
+.color-picker-hint {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.session-total-pill {
+  padding: 0.35rem 0.95rem;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #b45309;
+  border: 1.5px solid #fcd34d;
+  font-size: 1.02rem;
+  font-weight: 800;
+}
+
+.canvas-controls {
+  justify-content: center;
+}
+
+.hw-toolbar {
+  justify-content: center;
 }
 
 @media (max-width: 640px) {

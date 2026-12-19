@@ -18,6 +18,10 @@ export interface HandwritingScoringConfig {
   maxInkRatio: number;
   /** 筆畫完整度權重（0.2~0.8，其餘為對齊準確度權重，預設 0.5） */
   coverageWeight: number;
+  /** 底圖透明度（0 ~ 0.8，0 表示完全隱藏底圖，預設 0.28） */
+  guideOpacity: number;
+  /** 畫筆顏色（Hex 色碼，預設 #1e293b） */
+  penColor: string;
 }
 
 export const HANDWRITING_SCORING_STORAGE_KEY = 'kid_handwriting_scoring_config';
@@ -27,13 +31,15 @@ export const DEFAULT_HANDWRITING_SCORING_CONFIG: HandwritingScoringConfig = {
   toleranceRadius: 4.0,
   strictnessExponent: 1.8,
   maxInkRatio: 1.65,
-  coverageWeight: 0.5
+  coverageWeight: 0.5,
+  guideOpacity: 0.28,
+  penColor: '#1e293b'
 };
 
 export const HANDWRITING_SCORING_PRESETS: {
   id: string;
   label: string;
-  config: HandwritingScoringConfig;
+  config: Partial<HandwritingScoringConfig>;
 }[] = [
   {
     id: 'ultra',
@@ -49,7 +55,13 @@ export const HANDWRITING_SCORING_PRESETS: {
   {
     id: 'strict',
     label: '標準嚴格（預設）',
-    config: { ...DEFAULT_HANDWRITING_SCORING_CONFIG }
+    config: {
+      passScore: DEFAULT_HANDWRITING_SCORING_CONFIG.passScore,
+      toleranceRadius: DEFAULT_HANDWRITING_SCORING_CONFIG.toleranceRadius,
+      strictnessExponent: DEFAULT_HANDWRITING_SCORING_CONFIG.strictnessExponent,
+      maxInkRatio: DEFAULT_HANDWRITING_SCORING_CONFIG.maxInkRatio,
+      coverageWeight: DEFAULT_HANDWRITING_SCORING_CONFIG.coverageWeight
+    }
   },
   {
     id: 'gentle',
