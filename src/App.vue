@@ -72,6 +72,7 @@ function switchPage(page: AppPage) {
   showSongDrawer.value = false;
   showParentMenu.value = false;
   showActionMenu.value = false;
+  showSettings.value = false;
   showHandwritingSettings.value = false;
   activePage.value = page;
   if (typeof window !== 'undefined') {
@@ -762,8 +763,8 @@ async function playAllSequentially() {
           <span class="btn-text">歌單 ({{ songs.length }})</span>
         </button>
 
-        <!-- 收折的「家長專區」下拉選單，避免孩子誤點大人功能 -->
-        <div class="parent-dropdown">
+        <!-- 收折的「家長專區」下拉選單，避免孩子誤點大人功能（依頁面顯示對應項目） -->
+        <div v-if="activePage !== 'lottery'" class="parent-dropdown">
           <button
             class="btn btn-pill btn-parent-toggle"
             @click.stop="showParentMenu = !showParentMenu"
@@ -778,35 +779,62 @@ async function playAllSequentially() {
 
           <div v-if="showParentMenu" class="parent-menu-sheet" @click.stop>
             <div class="menu-title">👨‍👩‍👧 家長專區管理</div>
-            <button class="menu-item" @click="openHandwritingSettings">
+
+            <!-- 手寫練習專屬 -->
+            <button
+              v-if="activePage === 'handwriting'"
+              class="menu-item"
+              @click="openHandwritingSettings"
+            >
               <span class="material-symbols-outlined menu-icon text-emerald">edit_note</span>
               <div class="menu-item-text">
                 <strong>手寫評分標準設定</strong>
                 <small>調整嚴格度、容錯與過關分數</small>
               </div>
             </button>
-            <button class="menu-item" @click="showAddModal = true; showParentMenu = false">
+
+            <!-- 歌詞練習專屬 -->
+            <button
+              v-if="activePage === 'lyrics'"
+              class="menu-item"
+              @click="showAddModal = true; showParentMenu = false"
+            >
               <span class="material-symbols-outlined menu-icon text-indigo">add_circle</span>
               <div class="menu-item-text">
                 <strong>新增歌曲</strong>
                 <small>輸入 YouTube 與歌詞</small>
               </div>
             </button>
-            <button class="menu-item" @click="showSettings = !showSettings; showParentMenu = false">
+
+            <!-- 歌詞練習 / 結合韻練習 / 手寫練習共用（皆有朗讀功能） -->
+            <button
+              class="menu-item"
+              @click="showSettings = !showSettings; showParentMenu = false"
+            >
               <span class="material-symbols-outlined menu-icon text-amber">tune</span>
               <div class="menu-item-text">
                 <strong>語音與節奏設定</strong>
                 <small>調整語速與停頓時間</small>
               </div>
             </button>
-            <button class="menu-item" @click="openFetchModalManually">
+
+            <!-- 歌詞練習專屬 -->
+            <button
+              v-if="activePage === 'lyrics'"
+              class="menu-item"
+              @click="openFetchModalManually"
+            >
               <span class="material-symbols-outlined menu-icon text-emerald">cloud_download</span>
               <div class="menu-item-text">
                 <strong>雲端代碼取歌</strong>
                 <small>輸入 6 碼匯入新歌曲</small>
               </div>
             </button>
-            <button class="menu-item" @click="showBatchExport = true; showParentMenu = false">
+            <button
+              v-if="activePage === 'lyrics'"
+              class="menu-item"
+              @click="showBatchExport = true; showParentMenu = false"
+            >
               <span class="material-symbols-outlined menu-icon text-blue">cloud_upload</span>
               <div class="menu-item-text">
                 <strong>批次匯出分享</strong>
