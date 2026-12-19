@@ -7,6 +7,83 @@ export interface NormalizedPoint {
 
 export type Stroke = NormalizedPoint[];
 
+export interface HandwritingScoringConfig {
+  /** 過關門檻分數（1~10），達標才跳慶祝動畫並進入下一題 */
+  passScore: number;
+  /** 容錯半徑（以 160px 評分畫布計，越小越嚴格，預設 4.0） */
+  toleranceRadius: number;
+  /** 嚴格曲線指數（越高對高分要求越嚴苛，預設 1.8） */
+  strictnessExponent: number;
+  /** 防亂塗墨水上限倍率（超過此倍率開始扣分，預設 1.65） */
+  maxInkRatio: number;
+  /** 筆畫完整度權重（0.2~0.8，其餘為對齊準確度權重，預設 0.5） */
+  coverageWeight: number;
+}
+
+export const HANDWRITING_SCORING_STORAGE_KEY = 'kid_handwriting_scoring_config';
+
+export const DEFAULT_HANDWRITING_SCORING_CONFIG: HandwritingScoringConfig = {
+  passScore: 7,
+  toleranceRadius: 4.0,
+  strictnessExponent: 1.8,
+  maxInkRatio: 1.65,
+  coverageWeight: 0.5
+};
+
+export const HANDWRITING_SCORING_PRESETS: {
+  id: string;
+  label: string;
+  config: HandwritingScoringConfig;
+}[] = [
+  {
+    id: 'ultra',
+    label: '魔鬼嚴格',
+    config: {
+      passScore: 8,
+      toleranceRadius: 2.8,
+      strictnessExponent: 2.1,
+      maxInkRatio: 1.45,
+      coverageWeight: 0.5
+    }
+  },
+  {
+    id: 'strict',
+    label: '標準嚴格（預設）',
+    config: { ...DEFAULT_HANDWRITING_SCORING_CONFIG }
+  },
+  {
+    id: 'gentle',
+    label: '幼兒寬鬆',
+    config: {
+      passScore: 6,
+      toleranceRadius: 7.5,
+      strictnessExponent: 1.25,
+      maxInkRatio: 2.2,
+      coverageWeight: 0.5
+    }
+  }
+];
+
+export function loadHandwritingScoringConfig(): HandwritingScoringConfig {
+  try {
+    const raw = localStorage.getItem(HANDWRITING_SCORING_STORAGE_KEY);
+    if (raw) {
+      return { ...DEFAULT_HANDWRITING_SCORING_CONFIG, ...JSON.parse(raw) };
+    }
+  } catch (e) {
+    console.error('Failed to load handwriting scoring config:', e);
+  }
+  return { ...DEFAULT_HANDWRITING_SCORING_CONFIG };
+}
+
+export function saveHandwritingScoringConfig(config: HandwritingScoringConfig): void {
+  try {
+    localStorage.setItem(HANDWRITING_SCORING_STORAGE_KEY, JSON.stringify(config));
+  } catch (e) {
+    console.error('Failed to save handwriting scoring config:', e);
+  }
+}
+
 export interface HandwritingScoreResult {
   score: number; // 1..10
   coveragePct: number; // 0..100
@@ -145,12 +222,13 @@ function computeDistanceField(mask: Uint8Array, width: number, height: number): 
 }
 
 /**
- * 評估手寫筆畫與標準底圖字元的相似度，給出 1～10 分與兒童友善回饋
+ * 評估手寫筆畫與標準底圖字元的相似度，依參數設定給出 1～10 分
  */
 export function evaluateHandwriting(
   char: string,
   strokes: Stroke[],
-  strokeWidthRatio = 0.055
+  strokeWidthRatio = 0.055,
+  config: HandwritingScoringConfig = DEFAULT_HANDWRITING_SCORING_CONFIG
 ): HandwritingScoreResult {
   const EVAL_SIZE = 160;
 
@@ -245,7 +323,7 @@ export function evaluateHandwriting(
     }
   }
 
-  if (refCount === 0 || userCount < 12) {
+  if (refCount === 0 || userCount < 16) {
     return {
       score: 1,
       coveragePct: 0,
@@ -259,20 +337,21 @@ export function evaluateHandwriting(
   const distToRef = computeDistanceField(refMask, EVAL_SIZE, EVAL_SIZE);
   const distToUser = computeDistanceField(userMask, EVAL_SIZE, EVAL_SIZE);
 
-  // 兒童手機觸控容錯半徑（以 160px 畫布計）
-  const COV_FULL_TOL = 10.5;
-  const COV_MAX_TOL = 24;
-  const PREC_FULL_TOL = 9.5;
-  const PREC_MAX_TOL = 25;
+  // 依家長參數設定容錯半徑（以 160px 畫布計）
+  const tol = Math.max(1.5, config.toleranceRadius);
+  const covFullTol = tol;
+  const covMaxTol = tol * 2.2;
+  const precFullTol = tol * 0.9;
+  const precMaxTol = tol * 2.1;
 
   let covSum = 0;
   for (let i = 0; i < totalPixels; i++) {
     if (!refMask[i]) continue;
     const d = distToUser[i];
-    if (d <= COV_FULL_TOL) {
+    if (d <= covFullTol) {
       covSum += 1;
-    } else if (d < COV_MAX_TOL) {
-      covSum += (COV_MAX_TOL - d) / (COV_MAX_TOL - COV_FULL_TOL);
+    } else if (d < covMaxTol) {
+      covSum += (covMaxTol - d) / (covMaxTol - covFullTol);
     }
   }
   const coverage = covSum / refCount;
@@ -281,69 +360,43 @@ export function evaluateHandwriting(
   for (let i = 0; i < totalPixels; i++) {
     if (!userMask[i]) continue;
     const d = distToRef[i];
-    if (d <= PREC_FULL_TOL) {
+    if (d <= precFullTol) {
       precSum += 1;
-    } else if (d < PREC_MAX_TOL) {
-      precSum += (PREC_MAX_TOL - d) / (PREC_MAX_TOL - PREC_FULL_TOL);
+    } else if (d < precMaxTol) {
+      precSum += (precMaxTol - d) / (precMaxTol - precFullTol);
     }
   }
   const precision = precSum / userCount;
 
-  // 避免整個畫面塗黑拿高分的墨水量懲罰
+  // 防亂塗與防過短的墨水量懲罰
   const inkRatio = userCount / refCount;
   let inkPenalty = 1;
-  if (inkRatio > 3.2) {
-    inkPenalty = Math.max(0.25, 1 - (inkRatio - 3.2) * 0.22);
+  if (inkRatio > config.maxInkRatio) {
+    inkPenalty = Math.max(0.15, 1 - (inkRatio - config.maxInkRatio) * 0.45);
+  } else if (inkRatio < 0.45) {
+    inkPenalty = Math.max(0.25, inkRatio / 0.45);
   }
 
-  // 調和平均 (F1) 搭配墨水懲罰
-  const f1 = ((2 * coverage * precision) / (coverage + precision + 1e-6)) * inkPenalty;
+  // 加權調和平均 + 嚴格曲線映射至 1 ~ 10 分
+  const wCov = Math.max(0.1, Math.min(0.9, config.coverageWeight));
+  const wPrec = 1 - wCov;
+  const harmonic =
+    coverage > 0 && precision > 0
+      ? 1 / (wCov / coverage + wPrec / precision)
+      : 0;
 
-  // 映射到 1 ~ 10 分（偏鼓勵但有清楚鑑別度）
-  const score = Math.max(1, Math.min(10, Math.round(1 + f1 * 9.35)));
+  const combined = Math.max(0, Math.min(1, harmonic * inkPenalty));
+  const curved = Math.pow(combined, Math.max(0.8, config.strictnessExponent));
+  const score = Math.max(1, Math.min(10, Math.round(1 + curved * 9)));
+
   const coveragePct = Math.round(coverage * 100);
   const precisionPct = Math.round(precision * 100);
-
-  let title = '';
-  let feedback = '';
-
-  if (score >= 9) {
-    title = score === 10 ? '滿分小書法家！' : '寫得超級棒！';
-    feedback = '筆畫既完整又工整，幾乎跟標準字一模一樣！';
-  } else if (score >= 7) {
-    title = '很棒喔！越來越好看！';
-    if (coverage < precision - 0.12) {
-      feedback = '字形很對齊喔，再把漏掉的小角落補齊就滿分了！';
-    } else if (precision < coverage - 0.12) {
-      feedback = '都有寫到喔，下筆再慢一點、貼著底圖會更漂亮！';
-    } else {
-      feedback = '已經非常像標準字了，再練一次挑戰滿分吧！';
-    }
-  } else if (score >= 5) {
-    title = '不錯喔，繼續加油！';
-    if (coverage < precision - 0.12) {
-      feedback = '還有一些筆畫沒有描到，看著底圖再補完整一點吧！';
-    } else if (precision < coverage - 0.12) {
-      feedback = '有幾筆寫得稍微偏出底圖囉，慢慢沿著線寫會更棒！';
-    } else {
-      feedback = '方向對囉！放慢速度照著底圖再寫一次看看！';
-    }
-  } else {
-    title = '再試一次沒關係！';
-    if (inkRatio > 3.2) {
-      feedback = '塗太多囉～跟著淡色底圖的線條慢慢寫就好！';
-    } else if (coverage < 0.35) {
-      feedback = '還有很多筆畫還沒寫完喔，試著把整個字都描一遍！';
-    } else {
-      feedback = '跟底圖的位置有點差距，對準格子裡的字再寫一次吧！';
-    }
-  }
 
   return {
     score,
     coveragePct,
     precisionPct,
-    title,
-    feedback
+    title: `${score} / 10`,
+    feedback: ''
   };
 }

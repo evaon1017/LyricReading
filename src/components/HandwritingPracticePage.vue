@@ -6,7 +6,12 @@ import {
   getCharsByCategories,
   drawTemplateCharacter,
   evaluateHandwriting,
+  DEFAULT_HANDWRITING_SCORING_CONFIG,
+  HANDWRITING_SCORING_PRESETS,
+  loadHandwritingScoringConfig,
+  saveHandwritingScoringConfig,
   type HandwritingCategory,
+  type HandwritingScoringConfig,
   type Stroke
 } from '../utils/handwritingScorer';
 import {
@@ -14,8 +19,18 @@ import {
   playErrorBuzz
 } from '../utils/soundEffects';
 
-const props = defineProps<{
-  speechSettings: SpeechSettings;
+const props = withDefaults(
+  defineProps<{
+    speechSettings: SpeechSettings;
+    showSettings?: boolean;
+  }>(),
+  {
+    showSettings: false
+  }
+);
+
+const emit = defineEmits<{
+  (e: 'close-settings'): void;
 }>();
 
 type GuideMode = 'strong' | 'light' | 'hidden';
@@ -40,7 +55,32 @@ const PEN_COLORS = [
   { name: '翠綠筆', value: '#059669' }
 ];
 
-const PASS_SCORE = 6;
+const scoringConfig = ref<HandwritingScoringConfig>(loadHandwritingScoringConfig());
+const showSavedBadge = ref<boolean>(false);
+
+function applyPreset(config: HandwritingScoringConfig) {
+  scoringConfig.value = { ...config };
+  saveHandwritingScoringConfig(scoringConfig.value);
+  flashSavedBadge();
+}
+
+function resetScoringConfig() {
+  scoringConfig.value = { ...DEFAULT_HANDWRITING_SCORING_CONFIG };
+  saveHandwritingScoringConfig(scoringConfig.value);
+  flashSavedBadge();
+}
+
+function handleSaveScoringConfig() {
+  saveHandwritingScoringConfig(scoringConfig.value);
+  flashSavedBadge();
+}
+
+function flashSavedBadge() {
+  showSavedBadge.value = true;
+  setTimeout(() => {
+    showSavedBadge.value = false;
+  }, 1800);
+}
 
 const selectedScopes = ref<HandwritingCategory[]>(['upper', 'lower', 'digit']);
 const guideMode = ref<GuideMode>('strong');
@@ -367,10 +407,11 @@ function handleEvaluate() {
   const result = evaluateHandwriting(
     currentChar.value,
     strokes.value,
-    getStrokeWidthRatio()
+    getStrokeWidthRatio(),
+    scoringConfig.value
   );
 
-  if (result.score >= PASS_SCORE) {
+  if (result.score >= scoringConfig.value.passScore) {
     triggerSuccessModal(result.score);
   } else {
     triggerRetryShake(result.score);
@@ -440,6 +481,132 @@ onUnmounted(() => {
 
 <template>
   <main class="handwriting-page" :class="{ 'is-shaking': isShaking }">
+    <!-- 家長專區：手寫評分標準設定面板（從頂部「家長專區」開啟，避免小朋友誤按） -->
+    <section v-if="showSettings" class="hw-settings-drawer" aria-label="家長手寫評分標準設定">
+      <div class="hw-settings-header">
+        <div class="hw-settings-title">
+          <span class="material-symbols-outlined">edit_note</span>
+          <h3>家長設定：手寫評分標準</h3>
+        </div>
+        <div class="hw-settings-actions">
+          <span v-if="showSavedBadge" class="saved-pill">✓ 已儲存</span>
+          <button type="button" class="btn-settings-reset" @click="resetScoringConfig">
+            恢復預設
+          </button>
+          <button type="button" class="btn-settings-save" @click="handleSaveScoringConfig">
+            儲存
+          </button>
+          <button
+            type="button"
+            class="btn-settings-close"
+            aria-label="關閉設定"
+            @click="emit('close-settings')"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
+      <!-- 快速套用預設嚴格度 -->
+      <div class="preset-row">
+        <span class="preset-label">快速套用：</span>
+        <button
+          v-for="preset in HANDWRITING_SCORING_PRESETS"
+          :key="preset.id"
+          type="button"
+          class="preset-btn"
+          @click="applyPreset(preset.config)"
+        >
+          {{ preset.label }}
+        </button>
+      </div>
+
+      <!-- 細部評分參數滑桿 -->
+      <div class="hw-settings-grid">
+        <div class="setting-item">
+          <div class="setting-label-row">
+            <label>過關門檻分數</label>
+            <span class="setting-val">{{ scoringConfig.passScore }} 分</span>
+          </div>
+          <input
+            v-model.number="scoringConfig.passScore"
+            type="range"
+            min="4"
+            max="9"
+            step="1"
+            class="setting-slider"
+          />
+          <small>達到此分數以上才會跳出 3 秒慶祝並換下一題。</small>
+        </div>
+
+        <div class="setting-item">
+          <div class="setting-label-row">
+            <label>容錯半徑（越小越嚴）</label>
+            <span class="setting-val">{{ scoringConfig.toleranceRadius.toFixed(1) }} px</span>
+          </div>
+          <input
+            v-model.number="scoringConfig.toleranceRadius"
+            type="range"
+            min="2.0"
+            max="10.0"
+            step="0.5"
+            class="setting-slider"
+          />
+          <small>筆畫偏離底圖的允許誤差範圍，調小會要求更貼齊底圖。</small>
+        </div>
+
+        <div class="setting-item">
+          <div class="setting-label-row">
+            <label>高分嚴格曲線指數</label>
+            <span class="setting-val">{{ scoringConfig.strictnessExponent.toFixed(2) }}</span>
+          </div>
+          <input
+            v-model.number="scoringConfig.strictnessExponent"
+            type="range"
+            min="1.0"
+            max="2.5"
+            step="0.05"
+            class="setting-slider"
+          />
+          <small>數值越高，越需要極度標準工整才能拿到 9～10 分。</small>
+        </div>
+
+        <div class="setting-item">
+          <div class="setting-label-row">
+            <label>防亂塗墨水上限</label>
+            <span class="setting-val">{{ scoringConfig.maxInkRatio.toFixed(2) }}x</span>
+          </div>
+          <input
+            v-model.number="scoringConfig.maxInkRatio"
+            type="range"
+            min="1.2"
+            max="3.0"
+            step="0.05"
+            class="setting-slider"
+          />
+          <small>手寫面積超過標準字的此倍率即扣分，防止亂塗拿分。</small>
+        </div>
+
+        <div class="setting-item setting-item-wide">
+          <div class="setting-label-row">
+            <label>完整度 / 準確度配重</label>
+            <span class="setting-val">
+              完整 {{ Math.round(scoringConfig.coverageWeight * 100) }}% / 準確 {{ Math.round((1 - scoringConfig.coverageWeight) * 100) }}%
+            </span>
+          </div>
+          <input
+            v-model.number="scoringConfig.coverageWeight"
+            type="range"
+            min="0.2"
+            max="0.8"
+            step="0.05"
+            class="setting-slider"
+          />
+          <small>往左偏重「不寫出界」，往右偏重「每一筆都要描到」。</small>
+        </div>
+      </div>
+    </section>
+
     <!-- 頂部控制列：多選隨機範圍 (ㄅ / A / a / 9) & 底圖深淺 -->
     <section class="hw-toolbar">
       <div class="scope-pills" role="group" aria-label="練習範圍（可複選）">
@@ -1120,6 +1287,181 @@ onUnmounted(() => {
   .btn-evaluate {
     padding: 0.5rem 0.45rem;
     font-size: 0.86rem;
+  }
+
+  .hw-settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .setting-item-wide {
+    grid-column: span 1;
+  }
+}
+
+/* 家長設定：手寫評分標準面板 */
+.hw-settings-drawer {
+  background: #ffffff;
+  border: 2px solid #c7d2fe;
+  border-radius: 20px;
+  padding: 1rem 1.1rem;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.hw-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px dashed var(--border);
+}
+
+.hw-settings-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--primary-hover);
+}
+
+.hw-settings-title h3 {
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.hw-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.saved-pill {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #059669;
+  background: #d1fae5;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+}
+
+.btn-settings-reset {
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  padding: 0.3rem 0.7rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.btn-settings-save {
+  background: var(--primary);
+  color: #ffffff;
+  padding: 0.32rem 0.8rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.btn-settings-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.preset-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.preset-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.preset-btn {
+  padding: 0.26rem 0.7rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+}
+
+.preset-btn:hover {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.hw-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.setting-item {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 0.65rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.setting-item-wide {
+  grid-column: span 2;
+}
+
+.setting-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.setting-val {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--primary-hover);
+  background: var(--primary-light);
+  padding: 0.1rem 0.48rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.setting-slider {
+  width: 100%;
+  accent-color: var(--primary);
+}
+
+.setting-item small {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+@media (max-width: 640px) {
+  .hw-settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .setting-item-wide {
+    grid-column: span 1;
   }
 }
 </style>

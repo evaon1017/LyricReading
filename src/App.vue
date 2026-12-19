@@ -34,6 +34,7 @@ function parsePageFromHash(): AppPage {
 
 const activePage = ref<AppPage>(parsePageFromHash());
 const showBrandMenu = ref<boolean>(false);
+const showHandwritingSettings = ref<boolean>(false);
 
 const PAGE_TITLES: Record<AppPage, string> = {
   lyrics: '寶貝學唱歌 ‧ 歌詞朗讀助手',
@@ -52,6 +53,16 @@ watch(
   { immediate: true }
 );
 
+function openHandwritingSettings() {
+  showParentMenu.value = false;
+  if (activePage.value !== 'handwriting') {
+    switchPage('handwriting');
+    showHandwritingSettings.value = true;
+  } else {
+    showHandwritingSettings.value = !showHandwritingSettings.value;
+  }
+}
+
 function switchPage(page: AppPage) {
   showBrandMenu.value = false;
   if (activePage.value === page) return;
@@ -61,6 +72,7 @@ function switchPage(page: AppPage) {
   showSongDrawer.value = false;
   showParentMenu.value = false;
   showActionMenu.value = false;
+  showHandwritingSettings.value = false;
   activePage.value = page;
   if (typeof window !== 'undefined') {
     const url = new URL(window.location.href);
@@ -766,6 +778,13 @@ async function playAllSequentially() {
 
           <div v-if="showParentMenu" class="parent-menu-sheet" @click.stop>
             <div class="menu-title">👨‍👩‍👧 家長專區管理</div>
+            <button class="menu-item" @click="openHandwritingSettings">
+              <span class="material-symbols-outlined menu-icon text-emerald">edit_note</span>
+              <div class="menu-item-text">
+                <strong>手寫評分標準設定</strong>
+                <small>調整嚴格度、容錯與過關分數</small>
+              </div>
+            </button>
             <button class="menu-item" @click="showAddModal = true; showParentMenu = false">
               <span class="material-symbols-outlined menu-icon text-indigo">add_circle</span>
               <div class="menu-item-text">
@@ -1290,7 +1309,12 @@ async function playAllSequentially() {
     <LotteryPage v-else-if="activePage === 'lottery'" />
 
     <!-- 手寫練習獨立頁面 -->
-    <HandwritingPracticePage v-else-if="activePage === 'handwriting'" :speech-settings="speechSettings" />
+    <HandwritingPracticePage
+      v-else-if="activePage === 'handwriting'"
+      :speech-settings="speechSettings"
+      :show-settings="showHandwritingSettings"
+      @close-settings="showHandwritingSettings = false"
+    />
 
     <!-- 行動版：歌庫抽屜 Modal (Bottom Sheet / Full Drawer) -->
     <div v-if="showSongDrawer" class="drawer-overlay" @click.self="showSongDrawer = false">
