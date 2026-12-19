@@ -3,15 +3,13 @@ import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import type { SpeechSettings } from '../types';
 import { LyricSpeaker } from '../utils/speechHelper';
 import {
-  getCharsByCategory,
+  getCharsByCategories,
   drawTemplateCharacter,
   evaluateHandwriting,
   type HandwritingCategory,
-  type Stroke,
-  type HandwritingScoreResult
+  type Stroke
 } from '../utils/handwritingScorer';
 import {
-  playStepCorrectSound,
   playSuccessChime,
   playErrorBuzz
 } from '../utils/soundEffects';
@@ -22,16 +20,17 @@ const props = defineProps<{
 
 type GuideMode = 'strong' | 'light' | 'hidden';
 
-const CATEGORIES: { value: HandwritingCategory; label: string }[] = [
-  { value: 'zhuyin', label: '注音符號' },
-  { value: 'upper', label: '英文大寫' },
-  { value: 'lower', label: '英文小寫' }
+const SCOPES: { value: HandwritingCategory; symbol: string; label: string }[] = [
+  { value: 'zhuyin', symbol: 'ㄅ', label: '注音' },
+  { value: 'upper', symbol: 'A', label: '大寫' },
+  { value: 'lower', symbol: 'a', label: '小寫' },
+  { value: 'digit', symbol: '9', label: '數字' }
 ];
 
 const GUIDE_MODES: { value: GuideMode; label: string }[] = [
-  { value: 'strong', label: '描紅底圖' },
-  { value: 'light', label: '淡色底圖' },
-  { value: 'hidden', label: '隱藏底圖' }
+  { value: 'strong', label: '描紅' },
+  { value: 'light', label: '淡底' },
+  { value: 'hidden', label: '無底' }
 ];
 
 const PEN_COLORS = [
@@ -41,10 +40,14 @@ const PEN_COLORS = [
   { name: '翠綠筆', value: '#059669' }
 ];
 
-const category = ref<HandwritingCategory>('zhuyin');
+const PASS_SCORE = 6;
+
+const selectedScopes = ref<HandwritingCategory[]>(['upper', 'lower', 'digit']);
 const guideMode = ref<GuideMode>('strong');
 const penColor = ref<string>(PEN_COLORS[0].value);
-const currentIndex = ref<number>(0);
+
+const charQueue = ref<string[]>([]);
+const queueIndex = ref<number>(0);
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const canvasWrapRef = ref<HTMLDivElement | null>(null);
@@ -55,18 +58,82 @@ const activeStroke = ref<Stroke | null>(null);
 const isDrawing = ref<boolean>(false);
 const activePointerId = ref<number | null>(null);
 
-const scoreResult = ref<HandwritingScoreResult | null>(null);
-const sessionBestScores = ref<Record<string, number>>({});
 const isSpeaking = ref<boolean>(false);
+const isShaking = ref<boolean>(false);
+const retryScore = ref<number | null>(null);
+
+// 3 秒答對慶祝 Modal
+const showSuccessModal = ref<boolean>(false);
+const lastSuccessScore = ref<number>(10);
+const countdownSeconds = ref<number>(3);
 
 const speaker = new LyricSpeaker();
 let resizeObserver: ResizeObserver | null = null;
+let shakeTimer: number | null = null;
+let retryBadgeTimer: number | null = null;
+let modalTimer: number | null = null;
+let countdownInterval: number | null = null;
 
-const charList = computed(() => getCharsByCategory(category.value));
-const currentChar = computed(() => charList.value[currentIndex.value] || charList.value[0]);
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+const activePool = computed(() => getCharsByCategories(selectedScopes.value));
+
+const currentChar = computed(() => {
+  return charQueue.value[queueIndex.value] || activePool.value[0] || 'A';
+});
 
 const hasStrokes = computed(() => strokes.value.length > 0);
-const practicedCount = computed(() => Object.keys(sessionBestScores.value).length);
+
+const starCount = computed(() => {
+  return Math.max(1, Math.min(5, Math.ceil(lastSuccessScore.value / 2)));
+});
+
+function toggleScope(scope: HandwritingCategory) {
+  const current = selectedScopes.value;
+  if (current.includes(scope)) {
+    // 至少保留一個範圍被選取
+    if (current.length <= 1) return;
+    selectedScopes.value = current.filter((s) => s !== scope);
+  } else {
+    selectedScopes.value = [...current, scope];
+  }
+}
+
+function rebuildQueue() {
+  charQueue.value = shuffleArray(activePool.value);
+  queueIndex.value = 0;
+  clearCanvas();
+}
+
+function clearModalTimers() {
+  if (modalTimer !== null) {
+    clearTimeout(modalTimer);
+    modalTimer = null;
+  }
+  if (countdownInterval !== null) {
+    clearInterval(countdownInterval);
+    countdownInterval = null;
+  }
+}
+
+function goToNextRandomChar() {
+  clearModalTimers();
+  showSuccessModal.value = false;
+  if (queueIndex.value + 1 < charQueue.value.length) {
+    queueIndex.value += 1;
+  } else {
+    charQueue.value = shuffleArray(activePool.value);
+    queueIndex.value = 0;
+  }
+  clearCanvas();
+}
 
 function getStrokeWidthRatio(): number {
   return 0.055;
@@ -98,25 +165,20 @@ function syncCanvasSize() {
 
 function drawGridLines(ctx: CanvasRenderingContext2D, size: number) {
   ctx.save();
-
-  // 外框內縮微線
   ctx.strokeStyle = 'rgba(203, 213, 225, 0.75)';
   ctx.lineWidth = 1.5;
   ctx.setLineDash([6, 6]);
 
-  // 水平中線
   ctx.beginPath();
   ctx.moveTo(0, size / 2);
   ctx.lineTo(size, size / 2);
   ctx.stroke();
 
-  // 垂直中線
   ctx.beginPath();
   ctx.moveTo(size / 2, 0);
   ctx.lineTo(size / 2, size);
   ctx.stroke();
 
-  // 對角輔助淡線
   ctx.strokeStyle = 'rgba(226, 232, 240, 0.7)';
   ctx.lineWidth = 1;
   ctx.setLineDash([4, 8]);
@@ -177,21 +239,17 @@ function redrawCanvas() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, size, size);
 
-  // 1. 田字格輔助線
   drawGridLines(ctx, size);
 
-  // 2. 標準底圖字元
   const guideColor = getGuideColor();
   if (guideColor) {
     drawTemplateCharacter(ctx, currentChar.value, size, guideColor);
   }
 
-  // 3. 已完成筆畫
   for (const stroke of strokes.value) {
     drawStrokePath(ctx, stroke, size);
   }
 
-  // 4. 正在書寫中的筆畫
   if (activeStroke.value) {
     drawStrokePath(ctx, activeStroke.value, size);
   }
@@ -209,6 +267,7 @@ function getNormalizedPoint(e: PointerEvent) {
 }
 
 function onPointerDown(e: PointerEvent) {
+  if (showSuccessModal.value) return;
   if (e.button !== 0 && e.pointerType === 'mouse') return;
   const canvas = canvasRef.value;
   if (!canvas) return;
@@ -216,7 +275,7 @@ function onPointerDown(e: PointerEvent) {
   canvas.setPointerCapture(e.pointerId);
   activePointerId.value = e.pointerId;
   isDrawing.value = true;
-  scoreResult.value = null;
+  retryScore.value = null;
 
   const pt = getNormalizedPoint(e);
   activeStroke.value = [pt];
@@ -228,7 +287,6 @@ function onPointerMove(e: PointerEvent) {
   const pt = getNormalizedPoint(e);
   const last = activeStroke.value[activeStroke.value.length - 1];
   const distSq = (pt.x - last.x) ** 2 + (pt.y - last.y) ** 2;
-  // 過濾極小抖動點，保持筆畫滑順
   if (distSq < 0.00004) return;
   activeStroke.value.push(pt);
   redrawCanvas();
@@ -253,58 +311,70 @@ function finishStroke(e: PointerEvent) {
 function clearCanvas() {
   strokes.value = [];
   activeStroke.value = null;
-  scoreResult.value = null;
+  retryScore.value = null;
   redrawCanvas();
 }
 
 function undoLastStroke() {
   if (strokes.value.length === 0) return;
   strokes.value = strokes.value.slice(0, -1);
-  scoreResult.value = null;
+  retryScore.value = null;
   redrawCanvas();
 }
 
+function triggerSuccessModal(score: number) {
+  playSuccessChime();
+  lastSuccessScore.value = score;
+  countdownSeconds.value = 3;
+  showSuccessModal.value = true;
+
+  clearModalTimers();
+  countdownInterval = window.setInterval(() => {
+    if (countdownSeconds.value > 1) {
+      countdownSeconds.value -= 1;
+    }
+  }, 1000);
+
+  modalTimer = window.setTimeout(() => {
+    goToNextRandomChar();
+  }, 3000);
+}
+
+function triggerRetryShake(score: number) {
+  playErrorBuzz();
+  retryScore.value = score;
+
+  isShaking.value = false;
+  requestAnimationFrame(() => {
+    isShaking.value = true;
+  });
+
+  if (shakeTimer !== null) clearTimeout(shakeTimer);
+  shakeTimer = window.setTimeout(() => {
+    isShaking.value = false;
+    shakeTimer = null;
+  }, 1000);
+
+  if (retryBadgeTimer !== null) clearTimeout(retryBadgeTimer);
+  retryBadgeTimer = window.setTimeout(() => {
+    retryScore.value = null;
+    retryBadgeTimer = null;
+  }, 2200);
+}
+
 function handleEvaluate() {
+  if (showSuccessModal.value || !hasStrokes.value) return;
   const result = evaluateHandwriting(
     currentChar.value,
     strokes.value,
     getStrokeWidthRatio()
   );
-  scoreResult.value = result;
 
-  // 記錄當次練習此字的最高分
-  const prevBest = sessionBestScores.value[currentChar.value] || 0;
-  if (result.score > prevBest) {
-    sessionBestScores.value = {
-      ...sessionBestScores.value,
-      [currentChar.value]: result.score
-    };
-  }
-
-  if (result.score >= 8) {
-    playSuccessChime();
-  } else if (result.score >= 5) {
-    playStepCorrectSound();
+  if (result.score >= PASS_SCORE) {
+    triggerSuccessModal(result.score);
   } else {
-    playErrorBuzz();
+    triggerRetryShake(result.score);
   }
-}
-
-function selectCharIndex(idx: number) {
-  const list = charList.value;
-  if (list.length === 0) return;
-  currentIndex.value = (idx + list.length) % list.length;
-  clearCanvas();
-}
-
-function pickRandomChar() {
-  const list = charList.value;
-  if (list.length <= 1) return;
-  let nextIdx = currentIndex.value;
-  while (nextIdx === currentIndex.value) {
-    nextIdx = Math.floor(Math.random() * list.length);
-  }
-  selectCharIndex(nextIdx);
 }
 
 async function speakCurrentChar() {
@@ -313,7 +383,8 @@ async function speakCurrentChar() {
   speaker.stop();
   isSpeaking.value = true;
   try {
-    if (category.value === 'zhuyin') {
+    const isEnglish = /^[A-Za-z]$/.test(char);
+    if (!isEnglish) {
       await speaker.speakParagraph(char, {
         ...props.speechSettings,
         rate: Math.min(props.speechSettings.rate || 0.85, 0.85)
@@ -335,21 +406,8 @@ async function speakCurrentChar() {
   }
 }
 
-const scoreBadgeClass = computed(() => {
-  if (!scoreResult.value) return '';
-  if (scoreResult.value.score >= 8) return 'score-high';
-  if (scoreResult.value.score >= 5) return 'score-mid';
-  return 'score-low';
-});
-
-const starCount = computed(() => {
-  if (!scoreResult.value) return 0;
-  return Math.max(1, Math.min(5, Math.ceil(scoreResult.value.score / 2)));
-});
-
-watch(category, () => {
-  currentIndex.value = 0;
-  clearCanvas();
+watch(selectedScopes, () => {
+  rebuildQueue();
 });
 
 watch([guideMode, penColor], () => {
@@ -357,6 +415,7 @@ watch([guideMode, penColor], () => {
 });
 
 onMounted(async () => {
+  rebuildQueue();
   await nextTick();
   syncCanvasSize();
   if (typeof ResizeObserver !== 'undefined' && canvasWrapRef.value) {
@@ -369,6 +428,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
   speaker.stop();
+  clearModalTimers();
+  if (shakeTimer !== null) clearTimeout(shakeTimer);
+  if (retryBadgeTimer !== null) clearTimeout(retryBadgeTimer);
   if (resizeObserver) {
     resizeObserver.disconnect();
     resizeObserver = null;
@@ -377,19 +439,21 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="handwriting-page">
-    <!-- 頂部控制列：字庫分類 & 底圖深淺 -->
+  <main class="handwriting-page" :class="{ 'is-shaking': isShaking }">
+    <!-- 頂部控制列：多選隨機範圍 (ㄅ / A / a / 9) & 底圖深淺 -->
     <section class="hw-toolbar">
-      <div class="cat-pills" role="tablist" aria-label="練習字庫分類">
+      <div class="scope-pills" role="group" aria-label="練習範圍（可複選）">
         <button
-          v-for="cat in CATEGORIES"
-          :key="cat.value"
+          v-for="sc in SCOPES"
+          :key="sc.value"
           type="button"
-          class="cat-pill"
-          :class="{ active: category === cat.value }"
-          @click="category = cat.value"
+          class="scope-pill"
+          :class="{ active: selectedScopes.includes(sc.value) }"
+          :aria-pressed="selectedScopes.includes(sc.value)"
+          @click="toggleScope(sc.value)"
         >
-          {{ cat.label }}
+          <span class="scope-symbol">{{ sc.symbol }}</span>
+          <span class="scope-check" v-if="selectedScopes.includes(sc.value)">✓</span>
         </button>
       </div>
 
@@ -407,52 +471,15 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- 快捷選字橫向列表 -->
-    <section class="char-strip-card">
-      <div class="char-strip-header">
-        <span class="strip-label">✏️ 點選要練習的字（已練 {{ practicedCount }} 字）</span>
-        <div class="nav-mini-btns">
-          <button type="button" class="mini-nav-btn" @click="selectCharIndex(currentIndex - 1)">
-            ‹ 上一字
-          </button>
-          <button type="button" class="mini-nav-btn" @click="pickRandomChar">
-            🎲 隨機
-          </button>
-          <button type="button" class="mini-nav-btn" @click="selectCharIndex(currentIndex + 1)">
-            下一字 ›
-          </button>
-        </div>
-      </div>
-
-      <div class="char-strip" role="listbox" aria-label="字元選擇列表">
-        <button
-          v-for="(ch, idx) in charList"
-          :key="ch"
-          type="button"
-          class="char-chip"
-          :class="{
-            active: idx === currentIndex,
-            practiced: sessionBestScores[ch] !== undefined
-          }"
-          @click="selectCharIndex(idx)"
-        >
-          <span>{{ ch }}</span>
-          <span v-if="sessionBestScores[ch]" class="chip-best">{{ sessionBestScores[ch] }}</span>
-        </button>
-      </div>
-    </section>
-
     <!-- 主要手寫練字板 -->
-    <section class="board-card">
+    <section class="board-card" :class="{ 'card-wrong': retryScore !== null }">
       <div class="board-header">
         <div class="current-char-meta">
           <span class="pencil-badge">✏️</span>
-          <div>
-            <div class="meta-title">
-              練習寫：<strong class="meta-char">{{ currentChar }}</strong>
-            </div>
-            <span class="meta-sub">用手指或觸控筆照著格子裡的底圖慢慢寫</span>
-          </div>
+          <strong class="meta-char">{{ currentChar }}</strong>
+          <span v-if="retryScore !== null" class="retry-score-pill">
+            {{ retryScore }} / 10
+          </span>
         </div>
 
         <div class="board-header-right">
@@ -461,12 +488,21 @@ onUnmounted(() => {
             class="btn-speak-char"
             :class="{ speaking: isSpeaking }"
             @click="speakCurrentChar"
-            title="唸出這個字"
+            title="唸出來"
           >
             <span class="material-symbols-outlined">
               {{ isSpeaking ? 'graphic_eq' : 'volume_up' }}
             </span>
-            <span>唸出來</span>
+          </button>
+
+          <button
+            type="button"
+            class="btn-skip-char"
+            @click="goToNextRandomChar"
+            title="換一題"
+          >
+            <span class="material-symbols-outlined">skip_next</span>
+            <span>換一題</span>
           </button>
         </div>
       </div>
@@ -528,59 +564,53 @@ onUnmounted(() => {
             :disabled="!hasStrokes"
             @click="handleEvaluate"
           >
-            <span class="material-symbols-outlined">grade</span>
-            <span>評分</span>
+            <span class="material-symbols-outlined">check_circle</span>
+            <span>寫好了</span>
           </button>
         </div>
       </div>
     </section>
 
-    <!-- 評分結果回饋卡片（1 ~ 10 分） -->
-    <Transition name="fade-up">
-      <section v-if="scoreResult" class="score-card" :class="scoreBadgeClass">
-        <div class="score-left">
-          <div class="score-circle">
-            <span class="score-num">{{ scoreResult.score }}</span>
-            <span class="score-max">/ 10 分</span>
+    <!-- 3 秒答對慶祝 Popup Modal（無冗長文字，純分數＋星星動畫＋倒數換題） -->
+    <Transition name="pop">
+      <div v-if="showSuccessModal" class="celebration-backdrop" @click="goToNextRandomChar">
+        <div class="celebration-modal" @click.stop>
+          <div class="confetti-layer" aria-hidden="true">
+            <span class="confetti c1">🎉</span>
+            <span class="confetti c2">⭐</span>
+            <span class="confetti c3">✨</span>
+            <span class="confetti c4">🌟</span>
+            <span class="confetti c5">🎈</span>
+            <span class="confetti c6">🎊</span>
           </div>
-          <div class="score-stars" :aria-label="`${starCount} 顆星`">
-            <span v-for="n in 5" :key="n" class="star-icon">
+
+          <div class="celebration-badge-wrap">
+            <span class="celebration-char">{{ currentChar }}</span>
+          </div>
+
+          <div class="celebration-score-row">
+            <span class="big-score">{{ lastSuccessScore }}</span>
+            <span class="big-score-max">/ 10</span>
+          </div>
+
+          <div class="celebration-stars" :aria-label="`${starCount} 顆星`">
+            <span v-for="n in 5" :key="n" class="star-item">
               {{ n <= starCount ? '⭐' : '☆' }}
             </span>
           </div>
-        </div>
 
-        <div class="score-right">
-          <h3 class="score-title">{{ scoreResult.title }}</h3>
-          <p class="score-feedback">{{ scoreResult.feedback }}</p>
-
-          <div class="metric-bars">
-            <div class="metric-row">
-              <span class="metric-label">筆畫完整度</span>
-              <div class="metric-track">
-                <div class="metric-fill fill-cov" :style="{ width: `${scoreResult.coveragePct}%` }"></div>
-              </div>
-              <span class="metric-val">{{ scoreResult.coveragePct }}%</span>
+          <div class="celebration-countdown">
+            <div class="countdown-bar">
+              <div class="countdown-fill"></div>
             </div>
-            <div class="metric-row">
-              <span class="metric-label">對齊準確度</span>
-              <div class="metric-track">
-                <div class="metric-fill fill-prec" :style="{ width: `${scoreResult.precisionPct}%` }"></div>
-              </div>
-              <span class="metric-val">{{ scoreResult.precisionPct }}%</span>
-            </div>
+            <p class="countdown-text">{{ countdownSeconds }} 秒後下一題</p>
           </div>
 
-          <div class="score-next-actions">
-            <button type="button" class="btn-retry" @click="clearCanvas">
-              ✏️ 再寫一次
-            </button>
-            <button type="button" class="btn-next-char" @click="selectCharIndex(currentIndex + 1)">
-              練下一個字 →
-            </button>
-          </div>
+          <button type="button" class="btn-next-now" @click="goToNextRandomChar">
+            下一題 →
+          </button>
         </div>
-      </section>
+      </div>
     </Transition>
   </main>
 </template>
@@ -589,12 +619,22 @@ onUnmounted(() => {
 .handwriting-page {
   flex: 1;
   width: 100%;
-  max-width: 780px;
+  max-width: 720px;
   margin: 0 auto;
-  padding: 0.9rem 1rem 2rem;
+  padding: 0.9rem 1rem 1.8rem;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+
+.handwriting-page.is-shaking {
+  animation: screen-shake 0.95s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes screen-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  10%, 30%, 50%, 70%, 90% { transform: translate3d(-8px, 0, 0); }
+  20%, 40%, 60%, 80% { transform: translate3d(8px, 0, 0); }
 }
 
 /* 頂部控制列 */
@@ -606,42 +646,50 @@ onUnmounted(() => {
   gap: 0.5rem;
 }
 
-.cat-pills {
+.scope-pills {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 0.4rem;
 }
 
-.cat-pill {
-  padding: 0.35rem 0.85rem;
+.scope-pill {
+  position: relative;
+  min-width: 56px;
+  height: 38px;
+  padding: 0 0.85rem;
   border-radius: 999px;
-  font-size: 0.86rem;
-  font-weight: 700;
-  background: rgba(255, 255, 255, 0.9);
+  font-size: 1.05rem;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.92);
   color: var(--text-muted);
-  border: 1px solid var(--border);
+  border: 1.5px solid var(--border);
+  gap: 0.25rem;
 }
 
-.cat-pill.active {
+.scope-pill.active {
   background: var(--primary);
   color: #ffffff;
   border-color: var(--primary);
-  box-shadow: 0 3px 10px rgba(99, 102, 241, 0.25);
+  box-shadow: 0 3px 10px rgba(99, 102, 241, 0.28);
+}
+
+.scope-check {
+  font-size: 0.78rem;
+  font-weight: 900;
 }
 
 .guide-switch {
   display: inline-flex;
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.92);
+  border: 1.5px solid var(--border);
   border-radius: 999px;
   padding: 2px;
 }
 
 .guide-btn {
-  padding: 0.28rem 0.7rem;
+  padding: 0.28rem 0.72rem;
   border-radius: 999px;
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   font-weight: 700;
   background: transparent;
   color: var(--text-muted);
@@ -650,106 +698,6 @@ onUnmounted(() => {
 .guide-btn.active {
   background: var(--accent);
   color: #ffffff;
-}
-
-/* 選字橫條 */
-.char-strip-card {
-  background: rgba(255, 255, 255, 0.94);
-  border: 1.5px solid var(--border);
-  border-radius: 18px;
-  padding: 0.65rem 0.85rem;
-  box-shadow: var(--shadow-sm);
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-}
-
-.char-strip-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-}
-
-.strip-label {
-  font-size: 0.82rem;
-  font-weight: 700;
-  color: var(--text-muted);
-}
-
-.nav-mini-btns {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.mini-nav-btn {
-  padding: 0.22rem 0.6rem;
-  border-radius: 999px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  background: var(--surface-alt);
-  color: var(--text-main);
-  border: 1px solid var(--border);
-}
-
-.mini-nav-btn:hover {
-  background: var(--primary-light);
-  color: var(--primary-hover);
-}
-
-.char-strip {
-  display: flex;
-  align-items: center;
-  gap: 0.38rem;
-  overflow-x: auto;
-  padding: 0.2rem 0.1rem 0.3rem;
-  scrollbar-width: thin;
-}
-
-.char-chip {
-  position: relative;
-  flex: 0 0 auto;
-  min-width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  background: #f8fafc;
-  color: var(--text-main);
-  border: 1.5px solid var(--border);
-  font-size: 1.08rem;
-  font-weight: 800;
-  padding: 0 0.45rem;
-}
-
-.char-chip.practiced {
-  border-color: #a7f3d0;
-  background: #ecfdf5;
-}
-
-.char-chip.active {
-  background: var(--primary);
-  color: #ffffff;
-  border-color: var(--primary);
-  box-shadow: 0 3px 10px rgba(99, 102, 241, 0.28);
-}
-
-.chip-best {
-  position: absolute;
-  top: -5px;
-  right: -5px;
-  min-width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  background: #f59e0b;
-  color: #ffffff;
-  font-size: 0.64rem;
-  font-weight: 800;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 3px;
-  border: 1.5px solid #ffffff;
 }
 
 /* 練字板主卡 */
@@ -762,68 +710,91 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.board-card.card-wrong {
+  border-color: #f87171;
+  background: #fff5f5;
 }
 
 .board-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 0.6rem;
 }
 
 .current-char-meta {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.55rem;
 }
 
 .pencil-badge {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 14px;
   background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
   border: 1.5px solid #fcd34d;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 1.55rem;
-}
-
-.meta-title {
-  font-size: 1.08rem;
-  font-weight: 800;
-  color: var(--text-main);
+  font-size: 1.45rem;
 }
 
 .meta-char {
-  display: inline-block;
-  margin-left: 0.15rem;
-  padding: 0.05rem 0.5rem;
-  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 46px;
+  height: 44px;
+  padding: 0 0.6rem;
+  border-radius: 12px;
   background: var(--primary-light);
   color: var(--primary-hover);
-  font-size: 1.3rem;
+  font-size: 1.65rem;
+  font-weight: 800;
 }
 
-.meta-sub {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  font-weight: 600;
+.retry-score-pill {
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  background: #fee2e2;
+  color: #dc2626;
+  font-size: 0.92rem;
+  font-weight: 800;
+  border: 1px solid #fca5a5;
+}
+
+.board-header-right {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
 }
 
 .btn-speak-char {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
   background: var(--sky-light);
   color: #0369a1;
-  padding: 0.42rem 0.9rem;
-  border-radius: 999px;
-  font-size: 0.88rem;
-  font-weight: 700;
+  padding: 0;
 }
 
 .btn-speak-char.speaking {
   background: var(--secondary);
   color: #ffffff;
+}
+
+.btn-skip-char {
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  border: 1.5px solid var(--border);
+  padding: 0.45rem 0.85rem;
+  border-radius: 999px;
+  font-size: 0.86rem;
+  font-weight: 700;
 }
 
 /* 畫布區 */
@@ -858,7 +829,7 @@ onUnmounted(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.65rem;
-  padding-top: 0.2rem;
+  padding-top: 0.15rem;
 }
 
 .pen-palette {
@@ -904,13 +875,13 @@ onUnmounted(() => {
 }
 
 .btn-evaluate {
-  background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%);
   color: #ffffff;
   padding: 0.55rem 1.35rem;
   border-radius: 999px;
   font-size: 0.98rem;
   font-weight: 800;
-  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.32);
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.32);
 }
 
 .btn-evaluate:disabled {
@@ -919,232 +890,215 @@ onUnmounted(() => {
   box-shadow: none;
 }
 
-/* 評分結果卡 */
-.score-card {
-  background: #ffffff;
-  border-radius: 22px;
-  padding: 1.1rem 1.25rem;
-  border: 2px solid var(--border);
-  box-shadow: var(--shadow-md);
+/* === 3 秒答對慶祝 Modal（同結合韻練習風格） === */
+.celebration-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(15, 23, 42, 0.48);
+  backdrop-filter: blur(4px);
   display: flex;
-  align-items: center;
-  gap: 1.2rem;
-}
-
-.score-card.score-high {
-  border-color: #6ee7b7;
-  background: linear-gradient(135deg, #ffffff 0%, #ecfdf5 100%);
-}
-
-.score-card.score-mid {
-  border-color: #fcd34d;
-  background: linear-gradient(135deg, #ffffff 0%, #fffbeb 100%);
-}
-
-.score-card.score-low {
-  border-color: #fca5a5;
-  background: linear-gradient(135deg, #ffffff 0%, #fef2f2 100%);
-}
-
-.score-left {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.35rem;
-  flex-shrink: 0;
-}
-
-.score-circle {
-  width: 92px;
-  height: 92px;
-  border-radius: 50%;
-  background: #ffffff;
-  border: 4px solid var(--primary);
-  display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  box-shadow: var(--shadow-sm);
+  padding: 1rem;
 }
 
-.score-high .score-circle {
-  border-color: #10b981;
-  color: #059669;
+.celebration-modal {
+  position: relative;
+  width: 100%;
+  max-width: 340px;
+  background: #ffffff;
+  border-radius: 28px;
+  padding: 1.8rem 1.4rem 1.4rem;
+  text-align: center;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.22);
+  border: 3px solid #fde68a;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
 }
 
-.score-mid .score-circle {
-  border-color: #f59e0b;
-  color: #d97706;
+.confetti-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
 }
 
-.score-low .score-circle {
-  border-color: #ef4444;
-  color: #dc2626;
+.confetti {
+  position: absolute;
+  font-size: 1.65rem;
+  animation: confetti-fall 2.6s ease-out infinite;
 }
 
-.score-num {
-  font-size: 2.1rem;
+.c1 { left: 10%; top: -10%; animation-delay: 0s; }
+.c2 { left: 28%; top: -12%; animation-delay: 0.25s; }
+.c3 { left: 48%; top: -8%; animation-delay: 0.1s; }
+.c4 { left: 68%; top: -14%; animation-delay: 0.35s; }
+.c5 { left: 84%; top: -10%; animation-delay: 0.15s; }
+.c6 { left: 92%; top: -16%; animation-delay: 0.45s; }
+
+@keyframes confetti-fall {
+  0% { transform: translateY(0) rotate(0deg) scale(0.8); opacity: 1; }
+  100% { transform: translateY(320px) rotate(320deg) scale(1.1); opacity: 0; }
+}
+
+.celebration-badge-wrap {
+  width: 104px;
+  height: 104px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #fef3c7 0%, #d1fae5 100%);
+  border: 3px solid #86efac;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: celebrate-bounce 0.75s ease infinite alternate;
+}
+
+.celebration-char {
+  font-size: 3.4rem;
   font-weight: 800;
+  color: #065f46;
   line-height: 1;
 }
 
-.score-max {
-  font-size: 0.72rem;
-  font-weight: 700;
-  opacity: 0.75;
+@keyframes celebrate-bounce {
+  0% { transform: translateY(0) scale(1); }
+  100% { transform: translateY(-8px) scale(1.07); }
 }
 
-.score-stars {
-  font-size: 0.95rem;
-  letter-spacing: 1px;
+.celebration-score-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25rem;
+  color: #059669;
+  font-weight: 800;
 }
 
-.score-right {
-  flex: 1;
-  min-width: 0;
+.big-score {
+  font-size: 2.6rem;
+  line-height: 1;
+}
+
+.big-score-max {
+  font-size: 1.15rem;
+  opacity: 0.7;
+}
+
+.celebration-stars {
+  font-size: 1.55rem;
+  letter-spacing: 3px;
+}
+
+.celebration-countdown {
+  width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: 0.35rem;
 }
 
-.score-title {
-  font-size: 1.2rem;
-  font-weight: 800;
-  color: var(--text-main);
+.countdown-bar {
+  width: 100%;
+  height: 8px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
 }
 
-.score-feedback {
-  font-size: 0.9rem;
+.countdown-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #10b981, #f59e0b);
+  transform-origin: left center;
+  animation: countdown-shrink 3s linear forwards;
+}
+
+@keyframes countdown-shrink {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+.countdown-text {
+  font-size: 0.82rem;
   font-weight: 600;
   color: var(--text-muted);
 }
 
-.metric-bars {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  margin-top: 0.15rem;
-}
-
-.metric-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.8rem;
-  font-weight: 700;
-}
-
-.metric-label {
-  width: 72px;
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.metric-track {
-  flex: 1;
-  height: 8px;
-  border-radius: 999px;
-  background: #e2e8f0;
-  overflow: hidden;
-}
-
-.metric-fill {
-  height: 100%;
-  border-radius: 999px;
-  transition: width 0.35s ease;
-}
-
-.fill-cov {
-  background: linear-gradient(90deg, #6366f1, #818cf8);
-}
-
-.fill-prec {
-  background: linear-gradient(90deg, #10b981, #34d399);
-}
-
-.metric-val {
-  width: 38px;
-  text-align: right;
-  color: var(--text-main);
-}
-
-.score-next-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  margin-top: 0.3rem;
-  flex-wrap: wrap;
-}
-
-.btn-retry {
-  background: #ffffff;
-  color: var(--text-main);
-  border: 1.5px solid var(--border);
-  padding: 0.45rem 0.95rem;
-  border-radius: 999px;
-  font-size: 0.86rem;
-  font-weight: 700;
-}
-
-.btn-next-char {
-  background: var(--success);
+.btn-next-now {
+  background: var(--primary);
   color: #ffffff;
-  padding: 0.45rem 1.05rem;
-  border-radius: 999px;
-  font-size: 0.86rem;
+  font-size: 0.95rem;
   font-weight: 700;
+  padding: 0.5rem 1.3rem;
+  border-radius: 999px;
 }
 
-.fade-up-enter-active,
-.fade-up-leave-active {
-  transition: opacity 0.22s ease, transform 0.22s ease;
+.pop-enter-active,
+.pop-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
-.fade-up-enter-from,
-.fade-up-leave-to {
+.pop-enter-from,
+.pop-leave-to {
   opacity: 0;
-  transform: translateY(8px);
+  transform: scale(0.92);
 }
 
 /* 手機版 RWD */
 @media (max-width: 640px) {
   .handwriting-page {
-    padding: 0.5rem 0.5rem 1.4rem;
-    gap: 0.55rem;
+    padding: 0.5rem 0.5rem 1rem;
+    gap: 0.5rem;
   }
 
   .hw-toolbar {
     gap: 0.4rem;
   }
 
-  .cat-pills,
+  .scope-pills {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.35rem;
+  }
+
+  .scope-pill {
+    min-width: 0;
+    height: 36px;
+    padding: 0 0.4rem;
+    font-size: 0.98rem;
+  }
+
   .guide-switch {
     width: 100%;
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .cat-pill,
   .guide-btn {
-    padding: 0.28rem 0.35rem;
+    padding: 0.26rem 0.35rem;
     font-size: 0.78rem;
     justify-content: center;
   }
 
   .board-card {
-    padding: 0.8rem 0.75rem;
+    padding: 0.75rem 0.7rem;
     border-radius: 18px;
-    gap: 0.65rem;
+    gap: 0.6rem;
   }
 
   .pencil-badge {
-    width: 38px;
-    height: 38px;
-    font-size: 1.3rem;
+    width: 36px;
+    height: 36px;
+    font-size: 1.25rem;
   }
 
-  .meta-sub {
-    display: none;
+  .meta-char {
+    min-width: 40px;
+    height: 38px;
+    font-size: 1.4rem;
   }
 
   .canvas-controls {
@@ -1164,23 +1118,8 @@ onUnmounted(() => {
 
   .btn-tool,
   .btn-evaluate {
-    padding: 0.5rem 0.5rem;
+    padding: 0.5rem 0.45rem;
     font-size: 0.86rem;
-  }
-
-  .score-card {
-    flex-direction: column;
-    text-align: center;
-    padding: 1rem 0.9rem;
-    gap: 0.8rem;
-  }
-
-  .score-right {
-    width: 100%;
-  }
-
-  .score-next-actions {
-    justify-content: center;
   }
 }
 </style>

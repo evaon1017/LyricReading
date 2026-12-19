@@ -1,4 +1,4 @@
-export type HandwritingCategory = 'zhuyin' | 'upper' | 'lower';
+export type HandwritingCategory = 'zhuyin' | 'upper' | 'lower' | 'digit';
 
 export interface NormalizedPoint {
   x: number; // 0..1
@@ -36,19 +36,32 @@ export const ENGLISH_LOWER_CHARS: string[] = Array.from({ length: 26 }, (_, i) =
   String.fromCharCode(97 + i)
 );
 
+export const DIGIT_CHARS: string[] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
 export function getCharsByCategory(category: HandwritingCategory): string[] {
   if (category === 'upper') return ENGLISH_UPPER_CHARS;
   if (category === 'lower') return ENGLISH_LOWER_CHARS;
+  if (category === 'digit') return DIGIT_CHARS;
   return ZHUYIN_CHARS;
+}
+
+export function getCharsByCategories(categories: HandwritingCategory[]): string[] {
+  const unique = new Set<string>();
+  for (const cat of categories) {
+    for (const ch of getCharsByCategory(cat)) {
+      unique.add(ch);
+    }
+  }
+  return Array.from(unique);
 }
 
 /**
  * 取得適合練習手寫的字體與大小設定
  */
 function getTemplateFont(char: string, size: number): string {
-  const isLatin = /^[A-Za-z]$/.test(char);
-  const fontSize = Math.round(size * (isLatin ? 0.68 : 0.66));
-  if (isLatin) {
+  const isLatinOrDigit = /^[A-Za-z0-9]$/.test(char);
+  const fontSize = Math.round(size * (isLatinOrDigit ? 0.68 : 0.66));
+  if (isLatinOrDigit) {
     return `600 ${fontSize}px "Plus Jakarta Sans", "Arial Rounded MT Bold", "Helvetica Neue", Arial, sans-serif`;
   }
   return `500 ${fontSize}px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif`;
